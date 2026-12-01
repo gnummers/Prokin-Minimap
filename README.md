@@ -70,6 +70,16 @@ On Forever, Blizzard's native queue eye replaces the LFG proxy button, so it app
 - `/pkm resetmoon` - restore the default position of the Forever day/night icon when icon alignment is off
 - `/pkm options` - open the Prokin Minimap options window
 
+### Downrank Macros (experimental, Priest)
+
+On WoW Forever, a `/cast` macro always sends a spell's top rank, so it fails with "Target is too low level" on low-level players. Only a spell cast from an action-bar slot drops to a rank the target can take. These macros keep the plain spell in a hidden action slot and cast it from there on your mouseover, then your target, then yourself, so one mouseover macro gets the right rank, in combat too.
+
+- `/pkm downrank` - put Renew, Power Word: Shield and Power Word: Fortitude in hidden slots 24, 23 and 22 (action bar page 2) and create the macros **PKM Renew**, **PKM PW Shield** and **PKM PW Fort**. If a slot already holds something else, it stops and tells you
+- `/pkm downrank slot <n>` - use slots n, n-1 and n-2 instead
+- `/pkm downrank force` - replace whatever is in the hidden slots
+- `/pkm downrank debug` - print which rank was cast on whom, and any "too low level" errors
+- `/pkm downrank status` - show the hidden slots and your mouseover and target levels
+
 ### Gold Tracking Commands
 
 The Gold Tracker provides detailed income and expense tracking:
