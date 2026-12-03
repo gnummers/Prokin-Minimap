@@ -1,3 +1,16 @@
+## v1.0.61
+- **Downrank macros now set themselves up.** On login and `/reload`, Priests, Druids, Paladins, Mages and Shamans get mouseover macros named "PKM ..." and the plain spells they need in empty hidden action slots (24 and down, on action bar page 2). Slots that already hold something are never replaced. Turn this off with `/pkm downrank auto`; drag the macros you want from `/macro`
+- The macros let the game pick a rank a lower-level player can take, instead of failing with "Target is too low level". They cover buffs, shields and heals over time that have several ranks:
+  - Priest: Renew, Power Word: Shield, Power Word: Fortitude, Divine Spirit, Shadow Protection, Prayer of Fortitude
+  - Druid: Mark of the Wild, Thorns, Rejuvenation, Regrowth, Gift of the Wild
+  - Paladin: Blessings of Might, Wisdom, Protection and Sacrifice, Greater Blessings of Might and Wisdom (plus Sanctuary and Light where they exist)
+  - Mage: Arcane Intellect, Dampen Magic, Amplify Magic
+  - Shaman: Riptide (plus Earth Shield where it exists)
+- Regrowth picks its exact rank from the target's level when you press it, out of combat only
+- Hidden slots update on the next login or `/reload` after you train a higher rank, and spell names follow the game's language
+- **Experimental:** tested in-game on WoW Forever with Renew, Power Word: Shield, Power Word: Fortitude, Divine Spirit and Shadow Protection. Prayer of Fortitude, the other classes and The Burning Crusade Anniversary are not tested yet. The macros are designed to work in combat, but that isn't confirmed; the v1.0.60 notes said it was
+- Game rules the macros can't change: Power Word: Shield only works on your party or raid, and a spell fails when even Rank 1 is too high for the target (Divine Spirit and Shadow Protection need about level 20)
+
 ## v1.0.60
 - Added experimental downrank macros for Priests on WoW Forever. A `/cast` macro always sends the top rank and fails with "Target is too low level" on low-level players; `/pkm downrank` instead creates **PKM Renew**, **PKM PW Shield** and **PKM PW Fort** mouseover macros that cast from hidden action slots (24, 23, 22), where the game picks a rank the target can take. Works in combat. `/pkm downrank debug` prints which rank was cast; `/pkm downrank slot <n>` moves the hidden slots
 
