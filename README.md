@@ -70,15 +70,33 @@ On Forever, Blizzard's native queue eye replaces the LFG proxy button, so it app
 - `/pkm resetmoon` - restore the default position of the Forever day/night icon when icon alignment is off
 - `/pkm options` - open the Prokin Minimap options window
 
-### Downrank Macros (experimental, Priest)
+### Downrank Macros (experimental)
 
-On WoW Forever, a `/cast` macro always sends a spell's top rank, so it fails with "Target is too low level" on low-level players. Only a spell cast from an action-bar slot drops to a rank the target can take. These macros keep the plain spell in a hidden action slot and cast it from there on your mouseover, then your target, then yourself, so one mouseover macro gets the right rank, in combat too.
+On WoW Forever, a `/cast` macro always sends a spell's top rank, so it fails with "Target is too low level" on low-level players. Only a spell cast from an action-bar slot drops to a rank the target can take. These macros keep the plain spell in a hidden action slot and cast it from there on your mouseover, then your target, then yourself, so one mouseover macro gets the right rank.
 
-- `/pkm downrank` - put Renew, Power Word: Shield and Power Word: Fortitude in hidden slots 24, 23 and 22 (action bar page 2) and create the macros **PKM Renew**, **PKM PW Shield** and **PKM PW Fort**. If a slot already holds something else, it stops and tells you
-- `/pkm downrank slot <n>` - use slots n, n-1 and n-2 instead
+| Class | Spells |
+|---|---|
+| Priest | Renew, Power Word: Shield, Power Word: Fortitude, Divine Spirit, Shadow Protection, Prayer of Fortitude |
+| Druid | Mark of the Wild, Thorns, Rejuvenation, Regrowth, Gift of the Wild |
+| Paladin | Blessings of Might, Wisdom, Protection and Sacrifice, Greater Blessings of Might and Wisdom (plus Sanctuary and Light where they exist) |
+| Mage | Arcane Intellect, Dampen Magic, Amplify Magic |
+| Shaman | Riptide (plus Earth Shield where it exists) |
+
+Setup runs on login and `/reload`: it puts the spells you know in empty slots 24 and down (action bar page 2) and creates macros named "PKM ...". Drag the ones you want from `/macro` to your bars. It never replaces anything else in those slots.
+
+- `/pkm downrank auto` - turn the automatic setup on or off
+- `/pkm downrank` - run the setup now
+- `/pkm downrank slot <n>` - use slot n and the ones below it instead
 - `/pkm downrank force` - replace whatever is in the hidden slots
 - `/pkm downrank debug` - print which rank was cast on whom, and any "too low level" errors
 - `/pkm downrank status` - show the hidden slots and your mouseover and target levels
+
+Good to know:
+
+- Tested in-game on WoW Forever with Renew, Power Word: Shield, Power Word: Fortitude, Divine Spirit and Shadow Protection. Prayer of Fortitude, the other classes and The Burning Crusade Anniversary are not tested yet, and use in combat is not confirmed
+- Power Word: Shield only works on your party or raid (a game rule)
+- A spell still fails when even Rank 1 is too high for the target: Divine Spirit and Shadow Protection need a target of about level 20
+- Regrowth picks its exact rank from the target's level when you press it, out of combat only
 
 ### Gold Tracking Commands
 
