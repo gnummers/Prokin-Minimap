@@ -197,18 +197,21 @@ function Threat.Differential(mob)
 	local inMelee = SafeCall(CheckInteractDistance, mob, 3)
 	local distance, suffix
 	if me.isTanking then
-		-- How much the closest challenger still needs before pulling it off you.
-		if not nextNonTank then
-			return nil
+		-- How much the closest challenger still needs before pulling it off you. With no one else
+		-- on the threat table (soloing, or at the start of a pull), it is what a newcomer in melee
+		-- range would need: 110% of your threat.
+		if nextNonTank then
+			distance = PullPoint(nextNonTank) - nextNonTank.value
+		else
+			distance = me.value * Threat.MELEE_PULL
 		end
-		distance = PullPoint(nextNonTank) - nextNonTank.value
 		local step = Threat.Step(distance)
 		return '+' .. Threat.Format(math.max(distance, 0)), step.r, step.g, step.b, step.size
 	end
 
-	if not tank then
-		return nil
-	end
+	-- Your own scaled percentage is already measured against whoever holds aggro, so the tank's
+	-- numbers are only needed when it reads 0 at the very start of a pull. That matters when the
+	-- game hides the tank's threat, such as a warlock's or hunter's pet in some cases.
 	if inMelee == nil then
 		inMelee = not (me.scaled > 0 and me.raw / me.scaled > Threat.RANGED_RATIO)
 	end
@@ -224,7 +227,7 @@ function Threat.Differential(mob)
 	end
 
 	-- Whose it is, when that is a group member who isn't a tank (a pet holding aggro is normal).
-	if not IsTank(tank.unit) and not tank.unit:find('pet', 1, true) and IsInGroup() then
+	if tank and not IsTank(tank.unit) and not tank.unit:find('pet', 1, true) and IsInGroup() then
 		local name = ColoredName(tank.unit)
 		if name then
 			suffix = (suffix or '') .. ' ' .. name
@@ -234,6 +237,33 @@ function Threat.Differential(mob)
 	local step = Threat.Step(distance)
 	local text = distance <= 0 and 'PULL' or ('-' .. Threat.Format(distance))
 	return text .. (suffix or ''), step.r, step.g, step.b, step.size
+end
+
+-- When the game hides threat numbers (WoW Forever can, during combat), an addon may still hand
+-- them to a text unread. This returns your hidden threat percentage for that, and a colour from
+-- the threat status when that can be read: green while safe, orange when you are about to pull,
+-- red once you have (for a tank, holding aggro is green). nil when the numbers aren't hidden.
+function Threat.HiddenPercent(mob)
+	local ok, _, _, scaled = pcall(UnitDetailedThreatSituation, 'player', mob)
+	if not ok or not IsSecret(scaled) then
+		return nil
+	end
+	local status = SafeCall(UnitThreatSituation, 'player', mob)
+	if type(status) ~= 'number' then
+		return scaled, 1, 1, 1
+	end
+	if status >= 2 then
+		if IsTank('player') then
+			if status == 3 then
+				return scaled, 0.41, 1, 0
+			end
+			return scaled, 1, 0.91, 0
+		end
+		return scaled, 1, 0.01, 0
+	elseif status == 1 then
+		return scaled, 1, 0.34, 0
+	end
+	return scaled, 0.41, 1, 0
 end
 
 --------------------------------------------------------------------------------
@@ -283,12 +313,29 @@ function Threat.UpdatePlate(unit)
 		return
 	end
 
-	local show, r, g, b, size
+	local show, r, g, b, size, hidden
 	if Threat.IsEnabled() and plateCount <= Threat.MAX_PLATES and SafeCall(UnitCanAttack, 'player', unit)
 		and not SafeCall(UnitIsPlayer, unit) and not SafeCall(UnitIsDead, unit) and SafeCall(UnitAffectingCombat, unit) then
 		show, r, g, b, size = Threat.Differential(unit)
+		if not show then
+			hidden, r, g, b = Threat.HiddenPercent(unit)
+		end
 	end
 
+	if hidden then
+		-- The game's own percentage, passed to the text without being read.
+		local text = TextFor(plate)
+		if text then
+			local font = text:GetFont()
+			if font then
+				text:SetFont(font, 11, 'OUTLINE')
+			end
+			text:SetFormattedText('%.0f%%', hidden)
+			text:SetTextColor(r, g, b)
+			text:Show()
+		end
+		return
+	end
 	if not show then
 		HideText(plate)
 		return
@@ -336,9 +383,62 @@ function Threat.PlateCount()
 	return plateCount
 end
 
+-- Picks up nameplates already on screen, which got no "added" event: after a login or /reload.
+function Threat.ScanPlates()
+	local list = type(C_NamePlate) == 'table' and SafeCall(C_NamePlate.GetNamePlates)
+	for _, plate in ipairs(type(list) == 'table' and list or {}) do
+		local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit) or (plate.unitFrame and plate.unitFrame.unit)
+		if type(unit) == 'string' and not IsSecret(unit) then
+			Threat.OnPlateAdded(unit)
+		end
+	end
+end
+
+-- /pkm threat: each step of the decision for your target, to see why a number does or doesn't show.
+function Threat.Diagnose(print)
+	local unit = SafeCall(UnitExists, 'target') and 'target' or nil
+	print(string.format('Threat differential: %s. Nameplates tracked: %d (limit %d). In combat: %s. Group: %s.',
+		Threat.IsEnabled() and 'on' or 'off (Options)', plateCount, Threat.MAX_PLATES,
+		tostring(SafeCall(UnitAffectingCombat, 'player') and true or false),
+		IsInRaid() and 'raid' or IsInGroup() and 'party' or 'solo'))
+	if not unit then
+		print('Target an enemy in combat, then run /pkm threat again.')
+		return
+	end
+
+	local plate = type(C_NamePlate) == 'table' and SafeCall(C_NamePlate.GetNamePlateForUnit, 'target')
+	local plateUnit = plate and (plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit))
+	print(string.format('Target nameplate: %s (%s). Health bar: %s. Attackable: %s. Mob in combat: %s.',
+		plate and 'found' or 'NOT FOUND (turn on enemy nameplates)', tostring(plateUnit),
+		plate and plate.unitFrame and plate.unitFrame.healthBar and 'Plater' or (HealthBar(plate) and 'Blizzard') or 'none',
+		tostring(SafeCall(UnitCanAttack, 'player', 'target') and true or false), tostring(SafeCall(UnitAffectingCombat, 'target') and true or false)))
+
+	local mob = plateUnit or 'target'
+	local secrets = type(C_Secrets) == 'table' and C_Secrets.ShouldUnitThreatValuesBeSecret
+	print(string.format('Game hides your threat values for it: %s.', secrets and tostring(SafeCall(secrets, 'player', mob)) or 'no check on this client'))
+	local ok, isTanking, status, scaled, raw, value = pcall(UnitDetailedThreatSituation, 'player', mob)
+	local function Show(v) if IsSecret(v) then return 'secret' end return tostring(v) end
+	print(string.format('Your threat: ok=%s tanking=%s status=%s scaled=%s raw=%s value=%s (reported at %d per damage).',
+		tostring(ok), Show(isTanking), Show(status), Show(scaled), Show(raw), Show(value), Threat.VALUE_SCALE))
+	for _, other in ipairs(Threat.GroupUnits()) do
+		if other ~= 'player' and SafeCall(UnitExists, other) then
+			local entry = Threat.Read(other, mob)
+			if entry then
+				print(string.format('  %s (%s): tanking=%s scaled=%.0f value=%.0f', other, tostring(SafeCall(UnitName, other)), tostring(entry.isTanking), entry.scaled, entry.value))
+			else
+				local _, otherStatus = pcall(UnitDetailedThreatSituation, other, mob)
+				print(string.format('  %s (%s): %s', other, tostring(SafeCall(UnitName, other)),
+					(IsSecret(otherStatus) or ValuesSecret(other, mob)) and 'hidden by the game' or 'not on the threat table'))
+			end
+		end
+	end
+	local text = Threat.Differential(mob)
+	print('Shows: ' .. (text or 'nothing'))
+end
+
 if type(CreateFrame) == 'function' then
 	local events = CreateFrame('Frame')
-	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_THREAT_LIST_UPDATE', 'PLAYER_REGEN_ENABLED' }) do
+	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_THREAT_LIST_UPDATE', 'PLAYER_REGEN_ENABLED', 'PLAYER_REGEN_DISABLED', 'PLAYER_ENTERING_WORLD' }) do
 		pcall(events.RegisterEvent, events, event)
 	end
 	events:SetScript('OnEvent', function(_, event, unit)
@@ -352,6 +452,8 @@ if type(CreateFrame) == 'function' then
 			end
 		elseif event == 'PLAYER_REGEN_ENABLED' then
 			Threat.UpdateAll() -- out of combat: clears what was shown
+		else
+			Threat.ScanPlates() -- a login, /reload or pull: catch plates already on screen
 		end
 	end)
 

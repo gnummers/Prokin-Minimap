@@ -1,3 +1,10 @@
+## v1.0.63
+- Fixed the threat differential not showing while tanking alone or with no one else on the threat table: it now shows what a newcomer in melee range would need to pull aggro (110% of your threat)
+- Fixed nameplates already on screen after a login or `/reload` never getting a threat number
+- Fixed the threat differential not showing while a pet tanks (such as a warlock's or hunter's) when the game hides the pet's threat: the number now comes from your own threat percentage, which is already measured against whoever holds aggro
+- When WoW Forever hides threat numbers from addons, which it can do in combat, nameplates now show the game's own threat percentage instead of nothing, like the tooltip's "40% Threat": green while safe, orange when you're about to pull, red once you have (green for a tank holding aggro). The game lets addons display that value but not calculate with it, so the differential needs readable numbers
+- Added `/pkm threat`: target an enemy in combat and run it to see each step of the threat differential (nameplate found, Plater or Blizzard health bar, whether the game hides the threat values, your threat, the group's threat, and what shows)
+
 ## v1.0.62
 - Added a threat differential on nameplates, for Plater or Blizzard's own nameplates, based on Zyin's [Threat to Aggro on Nameplates](https://wago.io/8UfXpy5hB) WeakAura. In combat, each enemy nameplate shows a number above the right end of its health bar:
   - While you tank it: how much more threat the next player needs before they pull aggro off you, like "+4.2k"
