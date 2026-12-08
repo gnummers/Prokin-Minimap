@@ -239,31 +239,77 @@ function Threat.Differential(mob)
 	return text .. (suffix or ''), step.r, step.g, step.b, step.size
 end
 
--- When the game hides threat numbers (WoW Forever can, during combat), an addon may still hand
--- them to a text unread. This returns your hidden threat percentage for that, and a colour from
--- the threat status when that can be read: green while safe, orange when you are about to pull,
--- red once you have (for a tank, holding aggro is green). nil when the numbers aren't hidden.
-function Threat.HiddenPercent(mob)
-	local ok, _, _, scaled = pcall(UnitDetailedThreatSituation, 'player', mob)
-	if not ok or not IsSecret(scaled) then
+-- When the game hides threat numbers (WoW Forever does, during combat), an addon can't subtract
+-- them, but it may hand them to a text unread. So this shows the raw values side by side: your
+-- threat, and the threat of whoever holds aggro, e.g. "1.6K / 2.1K"; the gap between them is the
+-- differential. The holder is found from the threat status, which is usually still readable.
+-- Returns your hidden threat, the holder's (nil when it is you or unknown), and a colour from
+-- your threat status: green while safe, orange when you are about to pull, red once you have
+-- (for a tank, holding aggro is green), white when even the status is hidden. nil when the
+-- numbers aren't hidden.
+function Threat.HiddenValues(mob)
+	local ok, _, _, _, _, mine = pcall(UnitDetailedThreatSituation, 'player', mob)
+	if not ok or not IsSecret(mine) then
 		return nil
 	end
+
+	-- Hidden values are never compared, not even with nil: whether there is one is tracked apart.
+	local found = { mine = mine }
+	for _, unit in ipairs(Threat.GroupUnits()) do
+		if unit ~= 'player' and SafeCall(UnitExists, unit) and not SafeCall(UnitIsUnit, unit, 'player') then
+			local unitStatus = SafeCall(UnitThreatSituation, unit, mob)
+			if type(unitStatus) == 'number' and unitStatus >= 2 then
+				local readOk, _, _, _, _, value = pcall(UnitDetailedThreatSituation, unit, mob)
+				if readOk and (IsSecret(value) or type(value) == 'number') then
+					found.holder, found.hasHolder = value, true
+				end
+				break
+			end
+		end
+	end
+
 	local status = SafeCall(UnitThreatSituation, 'player', mob)
 	if type(status) ~= 'number' then
-		return scaled, 1, 1, 1
-	end
-	if status >= 2 then
+		found.r, found.g, found.b = 1, 1, 1
+	elseif status >= 2 then
+		found.hasHolder = false -- it's you
 		if IsTank('player') then
-			if status == 3 then
-				return scaled, 0.41, 1, 0
-			end
-			return scaled, 1, 0.91, 0
+			found.r, found.g, found.b = status == 3 and 0.41 or 1, status == 3 and 1 or 0.91, 0
+		else
+			found.r, found.g, found.b = 1, 0.01, 0
 		end
-		return scaled, 1, 0.01, 0
 	elseif status == 1 then
-		return scaled, 1, 0.34, 0
+		found.r, found.g, found.b = 1, 0.34, 0
+	else
+		found.r, found.g, found.b = 0.41, 1, 0
 	end
-	return scaled, 0.41, 1, 0
+	return found
+end
+
+-- Writes hidden threat values into a text without reading them, shortened the game's way (1.6K)
+-- where the client can do that with hidden numbers.
+function Threat.SetHiddenText(text, found)
+	local abbreviate = type(AbbreviateNumbers) == 'function' and AbbreviateNumbers or nil
+	if abbreviate then
+		local okMine, shortMine = pcall(abbreviate, found.mine)
+		local okHolder, shortHolder = true, nil
+		if found.hasHolder then
+			okHolder, shortHolder = pcall(abbreviate, found.holder)
+		end
+		if okMine and okHolder then
+			if found.hasHolder then
+				text:SetFormattedText('%s / %s', shortMine, shortHolder)
+			else
+				text:SetFormattedText('%s', shortMine)
+			end
+			return
+		end
+	end
+	if found.hasHolder then
+		text:SetFormattedText('%.0f / %.0f', found.mine, found.holder)
+	else
+		text:SetFormattedText('%.0f', found.mine)
+	end
 end
 
 --------------------------------------------------------------------------------
@@ -292,9 +338,10 @@ local function TextFor(plate)
 		if plate.prokinThreatText then
 			plate.prokinThreatText:Hide()
 		end
+		-- To the right of the health bar, centred on it.
 		local text = bar:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
-		text:SetPoint('BOTTOMRIGHT', bar, 'TOPRIGHT', 0, 2)
-		text:SetJustifyH('RIGHT')
+		text:SetPoint('LEFT', bar, 'RIGHT', 4, 0)
+		text:SetJustifyH('LEFT')
 		plate.prokinThreatText = text
 		plate.prokinThreatBar = bar
 	end
@@ -318,20 +365,20 @@ function Threat.UpdatePlate(unit)
 		and not SafeCall(UnitIsPlayer, unit) and not SafeCall(UnitIsDead, unit) and SafeCall(UnitAffectingCombat, unit) then
 		show, r, g, b, size = Threat.Differential(unit)
 		if not show then
-			hidden, r, g, b = Threat.HiddenPercent(unit)
+			hidden = Threat.HiddenValues(unit)
 		end
 	end
 
 	if hidden then
-		-- The game's own percentage, passed to the text without being read.
+		-- The raw values, passed to the text without being read.
 		local text = TextFor(plate)
 		if text then
 			local font = text:GetFont()
 			if font then
 				text:SetFont(font, 11, 'OUTLINE')
 			end
-			text:SetFormattedText('%.0f%%', hidden)
-			text:SetTextColor(r, g, b)
+			Threat.SetHiddenText(text, hidden)
+			text:SetTextColor(hidden.r, hidden.g, hidden.b)
 			text:Show()
 		end
 		return
