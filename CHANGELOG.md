@@ -1,3 +1,7 @@
+## v1.0.64
+- The threat number now sits to the right of the nameplate's health bar, centred on it, instead of above its right end
+- When WoW Forever hides threat numbers in combat, nameplates now show raw threat values instead of a percentage: your threat and the threat of whoever holds aggro, like "1.6K / 2.1K", where the gap is the differential. The game lets addons show hidden values but not subtract them, so the single differential number appears whenever the values are readable. Once you hold aggro yourself, only your own threat shows. Colours stay as before: green while safe, orange when about to pull, red once you have
+
 ## v1.0.63
 - Fixed the threat differential not showing while tanking alone or with no one else on the threat table: it now shows what a newcomer in melee range would need to pull aggro (110% of your threat)
 - Fixed nameplates already on screen after a login or `/reload` never getting a threat number

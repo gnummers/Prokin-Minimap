@@ -3400,7 +3400,7 @@ local function EnsureOptionsWindow()
 		SetFriendMapOption('share', self:GetChecked() and true or false)
 	end)
 
-	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show a number above each enemy nameplate in combat (Plater or Blizzard nameplates). While you tank: how much more threat the next player needs before they pull aggro off you. Otherwise: how much more threat you can build before you pull aggro, or PULL; a ! means stepping into melee would pull it. Green, yellow, orange and red as the pull gets closer. Shows who has aggro when it is not a tank. Mobs whose threat the game hides show nothing. Based on Zyin\'s Threat to Aggro on Nameplates WeakAura.')
+	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show a number to the right of each enemy nameplate in combat (Plater or Blizzard nameplates). While you tank: how much more threat the next player needs before they pull aggro off you. Otherwise: how much more threat you can build before you pull aggro, or PULL; a ! means stepping into melee would pull it. Green, yellow, orange and red as the pull gets closer. Shows who has aggro when it is not a tank. Mobs whose threat the game hides show nothing. Based on Zyin\'s Threat to Aggro on Nameplates WeakAura.')
 	frame.showThreatDifferential:SetPoint('TOPLEFT', frame.shareLocation, 'BOTTOMLEFT', 0, -8)
 	frame.showThreatDifferential:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)
