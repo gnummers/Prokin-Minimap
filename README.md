@@ -13,6 +13,7 @@ Prokin-Minimap is a World of Warcraft addon for **The Burning Crusade Anniversar
 - Adds online Friends and Guild roster counts and member locations to the minimap button tooltip, following ElvUI's hover roster behavior
 - Adds dedicated Friends and Guild hover buttons below the minimap, to the right of the player coordinates, with class-colored online rosters and member locations
 - Shows online friends, Battle.net friends and guild members on the world map: a badge on the zone they're in, or a class-coloured dot where they stand if they share their location (works with OpenMap users). Your own location is shared with your guild and with friends who use Prokin Minimap or OpenMap by default, never inside instances or while you appear offline; untick "Share my location with friends and guild" in Options to stop
+- Shows a threat differential above each enemy nameplate in combat, on Plater or Blizzard nameplates, based on Zyin's [Threat to Aggro on Nameplates](https://wago.io/8UfXpy5hB) WeakAura: while you tank, how much more threat the next player needs to pull aggro off you; otherwise, how much more threat you can build before you pull it (PULL once you have, and a ! when stepping into melee would pull it). Colour and size follow how close the next pull is, and it names a non-tank who has aggro. Turn it off with "Threat differential on nameplates" in Options
 - Shows the current session Gold Per Hour (GPH) in the Prokin minimap button tooltip
 - Uses TradeSkillMaster-style item pricing when available, with vendor fallback if TradeSkillMaster is not installed
 - Tracks gold income and expenses including repairs, postage, and crafting material costs
@@ -175,6 +176,16 @@ GitHub: <https://github.com/gnummers/Prokin-Minimap>
 - Friends and guild on the world map (`Prokin-Minimap-FriendMap.lua`) is adapted from [OpenMap](https://www.curseforge.com/wow/addons/openmap)'s friends feature and uses its location message format, so the two addons see each other. OpenMap is under the MIT License:
 
   > Copyright (c) 2026 OpenMap contributors
+  >
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+  >
+  > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+  >
+  > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- The threat differential (`Prokin-Minimap-Threat.lua`) is based on **Zyin**'s [Threat to Aggro on Nameplates](https://wago.io/8UfXpy5hB) WeakAura (v3.0.1): the pull point read from the scaled threat percentage, the tank's lead measured to the next player's pull point, the warning when moving into melee would pull, the colour steps, naming a non-tank with aggro, and the nameplate limit for AoE farming. Thank you, Zyin. Their WeakAura credits ThreatClassic2 for its approach too.
+- It also uses [ThreatClassic2](https://github.com/dfherr/ThreatClassic2)'s pull thresholds (110% in melee, 130% at range), range test and number format. ThreatClassic2 is under the MIT License:
+
+  > Copyright (c) 2019 Alexander Burt (Es / EsreverWoW) and ThreatClassic2 contributors
   >
   > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
   >

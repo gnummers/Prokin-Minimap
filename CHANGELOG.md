@@ -1,3 +1,13 @@
+## v1.0.62
+- Added a threat differential on nameplates, for Plater or Blizzard's own nameplates, based on Zyin's [Threat to Aggro on Nameplates](https://wago.io/8UfXpy5hB) WeakAura. In combat, each enemy nameplate shows a number above the right end of its health bar:
+  - While you tank it: how much more threat the next player needs before they pull aggro off you, like "+4.2k"
+  - Otherwise: how much more threat you can build before you pull aggro, like "-850", or "PULL" once you have. A "!" means stepping from range into melee would pull it, since aggro moves at 130% of the tank's threat at range but 110% in melee
+  - Colour and size follow how close the next pull is: green from 4,000 threat, yellow under 4,000, orange under 1,000, red once it happens, growing larger as it gets closer
+  - When a group member who isn't a tank has aggro, their class-coloured name is shown beside the number
+- The pull point comes from the game's own scaled threat percentage, so melee and range are allowed for exactly. On The Burning Crusade Anniversary, threat is converted to 1 per point of damage, as on WoW Forever
+- Nothing is drawn while more than 40 nameplates are showing, to keep AoE farming smooth. WoW Forever hides threat numbers from addons for some mobs; those nameplates show nothing. Turn it off with "Threat differential on nameplates" in Options
+- Thanks to Zyin for the WeakAura this is based on, and to ThreatClassic2 (MIT License) for its thresholds and number format
+
 ## v1.0.61
 - **Downrank macros now set themselves up.** On login and `/reload`, Priests, Druids, Paladins, Mages and Shamans get mouseover macros named "PKM ..." and the plain spells they need in empty hidden action slots (24 and down, on action bar page 2). Slots that already hold something are never replaced. Turn this off with `/pkm downrank auto`; drag the macros you want from `/macro`
 - The macros let the game pick a rank a lower-level player can take, instead of failing with "Target is too low level". They cover buffs, shields and heals over time that have several ranks:
