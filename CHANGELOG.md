@@ -1,8 +1,8 @@
-## Unreleased
-- Show one signed threat difference against the current aggro holder (or the strongest challenger while you tank); colour indicates who has aggro and shifts toward orange as the player approaches a pull
-- Add an experimental WoW Forever Extended Target window with resize, orientation and lock controls
-- Note its limited, unverified aggro and combat data coverage
-- Save a bounded, default-on, secret-safe Extended Target diagnostic text log in SavedVariables; `/pkm xtarget debug off` opts out
+## v1.0.65
+- Add the experimental WoW Forever Extended Target window with default-on display, enemy health and casts, movable and resizable vertical or horizontal layouts, and lock controls
+- Classify an observed casting mob for its current nameplate lifetime using the cast bar's non-secret identifier; retain per-nameplate diagnostics in a bounded local SavedVariables log (`/pkm xtarget debug off` opts out)
+- Document incomplete aggro visibility and caster/ranged classification under Forever's combat API restrictions; this feature has not been verified in live party or raid combat
+- Simplify threat nameplate output to one signed difference against the current aggro holder, or the strongest challenger while tanking
 
 ## v1.0.64
 - The threat number now sits to the right of the nameplate's health bar, centred on it, instead of above its right end
