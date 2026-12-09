@@ -8,7 +8,7 @@ local IS_FOREVER = INTERFACE_VERSION >= 16000 and INTERFACE_VERSION < 20000
 local DEFAULTS = { enabled = true, debugEnabled = true, width = 260, height = 300, orientation = 'VERTICAL', locked = false, point = 'CENTER', x = 320, y = 0 }
 local ROW_HEIGHT = 42
 local CARD_WIDTH = 112
--- Secure unit buttons must keep stable unit tokens and positions in combat.
+-- Secure action buttons must keep stable unit tokens and positions in combat.
 -- One row per nameplate token allows hardware-click targeting without trying
 -- to rewrite protected attributes as aggro changes.
 local MAX_ROWS = 40
@@ -222,6 +222,8 @@ local function AppendClickDebug(row, button)
 		AttributeStatus('unit', unit), AttributeStatus('*type1', 'target'), AttributeStatus('*harmbutton1', 'harm'),
 		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit) }, ',')
 	local data = DebugData()
+	data.clickButtonTemplate = 'SecureActionButtonTemplate'
+	data.clickNote = 'post_click records whether the clicked nameplate token became target; targeting uses the Blizzard secure action-button path.'
 	data.clickLog[#data.clickLog + 1] = line
 	while #data.clickLog > MAX_DEBUG_CLICK_LINES do table.remove(data.clickLog, 1) end
 	data.clickLineCount = #data.clickLog
@@ -230,7 +232,11 @@ end
 
 local function CreateRow(index)
 	local unit = 'nameplate' .. index
-	local row = CreateFrame('Button', nil, rowContainer, 'SecureUnitButtonTemplate')
+	-- SecureUnitButtonTemplate routes clicks through C_ClickBindings on Forever
+	-- and can discard "target" actions when no interaction binding is mapped.
+	-- SecureActionButtonTemplate runs Blizzard's protected target action directly
+	-- from the hardware click, including during combat.
+	local row = CreateFrame('Button', nil, rowContainer, 'SecureActionButtonTemplate')
 	row.secureUnitToken = unit
 	row:SetAttribute('unit', unit)
 	row:SetAttribute('*type1', 'target')

@@ -1,3 +1,8 @@
+## v1.0.69 (alpha)
+- Switch Extended Target rows to `SecureActionButtonTemplate` so hardware clicks use the secure target action path on Forever, including in combat
+- Record the selected secure button template and explain click-result semantics in the SavedVariables debug log
+- Please test combat target switching with Moose; this alpha has not yet been verified in-game
+
 ## v1.0.68 (alpha)
 - Configure Extended Target rows with the hostile-unit secure click attributes used by the Forever target-stack reference
 - Log synthetic row setup and post-click results (including whether the unit became the current target) to the default-on SavedVariables debug text log; no character or NPC names are recorded
