@@ -1,3 +1,9 @@
+## v1.0.66 (alpha)
+- Use fixed secure buttons for nameplate slots so players can click visible Extended Target rows to target mobs in combat; row bindings and layout are prepared outside combat
+- Fix secret-value scroll handling and avoid calling `TargetUnit()` from addon Lua
+- Fixed rows preserve click-to-target mapping as aggro changes, so the live list is no longer sorted by caster, ranged role, or distance
+- Extended Target targeting has not yet been confirmed in a live Forever combat test; please test with Moose
+
 ## v1.0.65
 - Add the experimental WoW Forever Extended Target window with default-on display, enemy health and casts, movable and resizable vertical or horizontal layouts, and lock controls
 - Classify an observed casting mob for its current nameplate lifetime using the cast bar's non-secret identifier; retain per-nameplate diagnostics in a bounded local SavedVariables log (`/pkm xtarget debug off` opts out)
