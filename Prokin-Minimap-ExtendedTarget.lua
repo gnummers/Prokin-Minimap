@@ -2,10 +2,11 @@
 local ADDON_NAME = ...
 local ExtendedTarget = {}
 _G.ProkinMinimapExtendedTarget = ExtendedTarget
+ExtendedTarget.MOB_ROLES = type(ExtendedTarget.MOB_ROLES) == 'table' and ExtendedTarget.MOB_ROLES or {}
 
 local INTERFACE_VERSION = select(4, GetBuildInfo()) or 0
 local IS_FOREVER = INTERFACE_VERSION >= 16000 and INTERFACE_VERSION < 20000
-local DEFAULTS = { enabled = true, debugEnabled = true, width = 260, height = 300, orientation = 'VERTICAL', locked = false, point = 'CENTER', x = 320, y = 0 }
+local DEFAULTS = { enabled = true, debugEnabled = true, width = 260, height = 300, rowScale = 1, orientation = 'VERTICAL', locked = false, point = 'CENTER', x = 320, y = 0 }
 local ROW_HEIGHT = 42
 local CARD_WIDTH = 112
 -- Secure action buttons must keep stable unit tokens and positions in combat.
@@ -17,12 +18,15 @@ local MAX_DEBUG_LINES = 9000
 local MAX_DEBUG_CLICK_LINES = 500
 local tracked = {}
 local rows = {}
+local rowOrder = {}
+local observedCasters = {}
 local elapsedSinceScan = 0
 local lastDebugSample = 0
 local scrollOffset = 0
 local frame
-local scrollFrame
+local viewportFrame
 local rowContainer
+local initialized = false
 
 local function IsSecret(value)
 	if type(issecretvalue) == 'function' then
@@ -63,9 +67,16 @@ end
 local function DisplayStatus(fn, values)
 	if type(fn) ~= 'function' then return 'missing' end
 	if not values then return 'error' end
+	if values.n == 0 then return 'inactive' end
 	if IsSecret(values[1]) then return 'secret' end
 	if values[1] == nil then return 'inactive' end
 	return 'readable'
+end
+
+local function HasActiveCast(values)
+	-- Both Forever cast APIs return at least the first five fields while a cast is active.
+	-- Use the packed return count rather than branching on a possibly secret spell name.
+	return type(values) == 'table' and values.n >= 5
 end
 
 local function ReadDistance(unit)
@@ -85,6 +96,7 @@ local function Database()
 	for key, value in pairs(DEFAULTS) do if db[key] == nil then db[key] = value end end
 	db.width = math.max(180, math.min(600, tonumber(db.width) or DEFAULTS.width))
 	db.height = math.max(120, math.min(700, tonumber(db.height) or DEFAULTS.height))
+	db.rowScale = math.max(0.75, math.min(1.5, tonumber(db.rowScale) or DEFAULTS.rowScale))
 	if db.orientation ~= 'HORIZONTAL' then db.orientation = 'VERTICAL' end
 	return db
 end
@@ -94,6 +106,16 @@ local function DebugData()
 	local data = ProkinMinimapExtendedTargetDebug
 	if type(data.samples) ~= 'table' then data.samples = {} end
 	if type(data.clickLog) ~= 'table' then data.clickLog = {} end
+	if data.clickSchema ~= 2 then
+		if #data.clickLog > 0 then
+			data.previousClickLog = data.clickLog
+			data.previousClickColumns = data.clickColumns or 'legacy click log schema'
+		end
+		data.clickLog = {}
+		data.clickLineCount = 0
+		data.clickSchema = 2
+		data.clickColumns = 'timestamp,event,token,button,combat,unit_exists,target_matches,unit_attribute,type1,harm_button,type_harm,unit_harm,use_on_key_down'
+	end
 	if type(data.lineCount) ~= 'number' then data.lineCount = 0 end
 	if type(data.clickLineCount) ~= 'number' then data.clickLineCount = #data.clickLog end
 	return data
@@ -130,6 +152,20 @@ local function IsAggro(unit, diagnostic, groupUnits, groupUnitsState)
 		if diagnostic then diagnostic.groupMatch = 'no_target' end
 		return false, 'readable'
 	end
+	if type(UnitIsPlayerControlledOrGroupMember) == 'function' then
+		-- Forever exposes a direct group-membership predicate for a unit token. Unlike
+		-- UnitIsUnit, its return is not marked secret for unit-comparison restrictions.
+		local member, memberState = Read(UnitIsPlayerControlledOrGroupMember, victim)
+		if member ~= nil then
+			if diagnostic then diagnostic.groupMatch = member and 'match' or 'no_match' end
+			return member, 'readable'
+		end
+		if memberState ~= 'error' then
+			if diagnostic then diagnostic.groupMatch = memberState end
+			return nil, memberState
+		end
+		groupUnits, groupUnitsState = GroupUnits()
+	end
 	local unknown = groupUnitsState ~= nil
 	local unknownState = groupUnitsState or 'unknown'
 	for _, member in ipairs(groupUnits) do
@@ -160,8 +196,10 @@ local function AppendDebugSample(records)
 	local data = DebugData()
 	data.schema = 2
 	data.description = 'API states and click diagnostics use synthetic nameplate tokens only; no unit names, GUIDs, health values, spell names, or victim identities.'
+	data.aggroMethod = type(UnitIsPlayerControlledOrGroupMember) == 'function'
+		and 'UnitIsPlayerControlledOrGroupMember(nameplateNtarget); UnitIsUnit fallback only when unavailable or errored'
+		or 'UnitIsUnit comparisons against player/group/raid units'
 	data.columns = 'timestamp,interface,context,token,exists,attackable,alive,victim_exists,group_match,aggro,included,role,order,health,health_max,cast,interruptibility,distance'
-	data.clickColumns = 'timestamp,event,token,button,combat,unit_exists,target_matches,unit_attribute,type1,harm_button,type_harm,unit_harm'
 
 	local timestamp = string.format('uptime=%.1f', now)
 	if type(date) == 'function' then
@@ -199,7 +237,7 @@ end
 
 local function AppendClickDebug(row, button)
 	local db = Database()
-	if db.debugEnabled == false then return end
+	if db.enabled == false or db.debugEnabled == false then return end
 	local unit = row.secureUnitToken
 	local exists, existsState = Read(UnitExists, unit)
 	local targetMatch, targetState = Read(UnitIsUnit, unit, 'target')
@@ -218,11 +256,11 @@ local function AppendClickDebug(row, button)
 	local event = button == 'setup' and 'setup' or 'post_click'
 	local line = table.concat({ timestamp, event, unit or 'unknown', safeButton, BooleanStatus(combat, combatState),
 		BooleanStatus(exists, existsState), button == 'setup' and 'not_checked' or BooleanStatus(targetMatch, targetState),
-		AttributeStatus('unit', unit), AttributeStatus('*type1', 'target'), AttributeStatus('*harmbutton1', 'harm'),
-		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit) }, ',')
+		AttributeStatus('unit', unit), AttributeStatus('*type1', nil), AttributeStatus('*harmbutton1', 'harm'),
+		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit), AttributeStatus('useOnKeyDown', false) }, ',')
 	local data = DebugData()
 	data.clickButtonTemplate = 'SecureActionButtonTemplate'
-	data.clickNote = 'post_click records whether the clicked nameplate token became target; targeting uses the Blizzard secure action-button path.'
+	data.clickNote = 'post_click records whether the clicked nameplate token became target; SecureActionButtonTemplate is explicitly configured to execute on LeftButtonUp regardless of ActionButtonUseKeyDown.'
 	data.clickLog[#data.clickLog + 1] = line
 	while #data.clickLog > MAX_DEBUG_CLICK_LINES do table.remove(data.clickLog, 1) end
 	data.clickLineCount = #data.clickLog
@@ -238,11 +276,14 @@ local function CreateRow(index)
 	local row = CreateFrame('Button', nil, rowContainer, 'SecureActionButtonTemplate')
 	row.secureUnitToken = unit
 	row:SetAttribute('unit', unit)
-	row:SetAttribute('*type1', 'target')
-	row:SetAttribute('type1', 'target')
+	-- Only hostile clicks should target. Avoid a type1 fallback that could target
+	-- a friendly or neutral nameplate when the harmful-unit mapping does not apply.
 	row:SetAttribute('*harmbutton1', 'harm')
 	row:SetAttribute('type-harm', 'target')
 	row:SetAttribute('unit-harm', unit)
+	-- SecureActionButton_OnClick otherwise inherits ActionButtonUseKeyDown; if enabled,
+	-- an up-only registered click never executes its target action on modern clients.
+	row:SetAttribute('useOnKeyDown', false)
 	row:RegisterForClicks('LeftButtonUp')
 	if RegisterUnitWatch then RegisterUnitWatch(row) end
 	row:SetFrameStrata('DIALOG')
@@ -283,39 +324,91 @@ end
 
 local function PlaceRows()
 	local db = Database()
-	if InCombatLockdown and InCombatLockdown() then return end
-	for i, row in ipairs(rows) do
+	if not initialized or (InCombatLockdown and InCombatLockdown()) then return end
+	local savedOffset = rowContainer:GetAttribute('scrollOffset')
+	if type(savedOffset) == 'number' then scrollOffset = savedOffset end
+	local scale = db.rowScale
+	local viewportWidth = math.max(1, viewportFrame:GetWidth())
+	for position, index in ipairs(rowOrder) do
+		local row = rows[index]
 		row:ClearAllPoints()
+		row:SetScale(scale)
 		if db.orientation == 'HORIZONTAL' then
-			row:SetPoint('LEFT', rowContainer, 'LEFT', (i - 1) * (CARD_WIDTH + 4), 0)
+			row:SetPoint('LEFT', rowContainer, 'LEFT', (position - 1) * (CARD_WIDTH + 4) * scale, 0)
 			row:SetWidth(CARD_WIDTH)
 		else
-			row:SetPoint('TOPLEFT', rowContainer, 'TOPLEFT', 0, -(i - 1) * ROW_HEIGHT)
-			row:SetWidth(db.width - 20)
+			row:SetPoint('TOPLEFT', rowContainer, 'TOPLEFT', 0, -(position - 1) * ROW_HEIGHT * scale)
+			row:SetWidth(viewportWidth / scale)
 		end
 	end
-	if db.orientation == 'HORIZONTAL' then rowContainer:SetSize(MAX_ROWS * (CARD_WIDTH + 4), ROW_HEIGHT + 4)
-	else rowContainer:SetSize(db.width - 20, MAX_ROWS * ROW_HEIGHT) end
-	rowContainer:SetPoint('TOPLEFT', 0, 0)
-	-- Scroll range getters can return secret values on some Forever client builds.
-	-- Keep the template scrollbar hidden and drive scrolling from a local offset instead.
-	if scrollFrame.ScrollBar then scrollFrame.ScrollBar:Hide() end
+	local maxOffset
+	local step
+	local horizontal = db.orientation == 'HORIZONTAL'
+	if horizontal then
+		local contentWidth = MAX_ROWS * (CARD_WIDTH + 4) * scale
+		rowContainer:SetSize(contentWidth, (ROW_HEIGHT + 4) * scale)
+		maxOffset = math.max(0, contentWidth - viewportFrame:GetWidth())
+		step = (CARD_WIDTH + 4) * scale
+	else
+		local contentHeight = MAX_ROWS * ROW_HEIGHT * scale
+		rowContainer:SetSize(viewportWidth, contentHeight)
+		maxOffset = math.max(0, contentHeight - viewportFrame:GetHeight())
+		step = ROW_HEIGHT * scale
+	end
+	scrollOffset = math.max(0, math.min(maxOffset, scrollOffset))
+	rowContainer:SetAttribute('scrollOffset', scrollOffset)
+	rowContainer:SetAttribute('maxScrollOffset', maxOffset)
+	rowContainer:SetAttribute('scrollStep', step)
+	rowContainer:SetAttribute('scrollHorizontal', horizontal)
+	rowContainer:ClearAllPoints()
+	if horizontal then
+		rowContainer:SetPoint('TOPLEFT', viewportFrame, 'TOPLEFT', -scrollOffset, 0)
+	else
+		rowContainer:SetPoint('TOPLEFT', viewportFrame, 'TOPLEFT', 0, -scrollOffset)
+	end
 end
 
-local function Classify(unit)
+local function Classify(unit, cast, channel)
 	local id = Read(UnitCreatureID, unit)
-	local role = id and ExtendedTarget.MOB_ROLES and ExtendedTarget.MOB_ROLES[id]
-	if role == 'CASTER' then return 1, 'caster' end
-	if role == 'RANGED' then return 2, 'ranged' end
-	local cast = CallDisplay(UnitCastingInfo, unit)
-	if DisplayStatus(UnitCastingInfo, cast) == 'readable' then
-		return 1, 'casting'
+	local role = id and ExtendedTarget.MOB_ROLES[id]
+	if not role and id and _G.ProkinMinimapMarker and _G.ProkinMinimapMarker.DANGEROUS_MOBS then
+		role = _G.ProkinMinimapMarker.DANGEROUS_MOBS[id]
 	end
-	local channel = CallDisplay(UnitChannelInfo, unit)
-	if DisplayStatus(UnitChannelInfo, channel) == 'readable' then
-		return 1, 'channeling'
+	if role == 'CASTER' or role == 'caster' or role == 'healer' or role == 'summoner' then return 1, 'caster' end
+	if role == 'RANGED' or role == 'ranged' then return 2, 'ranged' end
+	if observedCasters[unit] then return 1, 'caster' end
+	if HasActiveCast(cast) or HasActiveCast(channel) then
+		observedCasters[unit] = true
+		return 1, 'caster'
 	end
-	return 3, 'unclassified'
+	return 3, 'other'
+end
+
+local function BuildRowOrder(active)
+	local entries = {}
+	for index = 1, MAX_ROWS do
+		local entry = active['nameplate' .. index]
+		entries[#entries + 1] = { index = index, role = entry and entry.role or 3, distance = entry and entry.distance }
+	end
+	table.sort(entries, function(a, b)
+		if a.role ~= b.role then return a.role < b.role end
+		-- The final (other) category is nearest-first. Missing ranges follow known ranges,
+		-- and ties retain the fixed nameplate-token order for deterministic placement.
+		if a.role == 3 then
+			if a.distance ~= nil and b.distance ~= nil and a.distance ~= b.distance then return a.distance < b.distance end
+			if (a.distance ~= nil) ~= (b.distance ~= nil) then return a.distance ~= nil end
+		end
+		return a.index < b.index
+	end)
+	local order = {}
+	for position, entry in ipairs(entries) do order[position] = entry.index end
+	return order
+end
+
+local function SameOrder(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do if a[i] ~= b[i] then return false end end
+	return true
 end
 
 local function UpdateFrameVisibility()
@@ -325,14 +418,14 @@ local function UpdateFrameVisibility()
 end
 
 local function Refresh()
-	if not frame or not IS_FOREVER then return end
+	if not frame or not IS_FOREVER or not initialized then return end
 	local db = Database()
 	-- Secure target rows protect their parent window during combat. Defer any
 	-- parent Show/Hide transition until PLAYER_REGEN_ENABLED calls Refresh again.
 	UpdateFrameVisibility()
 	local inCombat = InCombatLockdown and InCombatLockdown()
 	if not db.enabled then
-		if inCombat then frame.status:SetText('Disabled; window will hide after combat') end
+		if inCombat then frame.status:SetText('Disabled; secure rows hide after combat') end
 		return
 	end
 	local plates, platesState = Read(C_NamePlate and C_NamePlate.GetNamePlates)
@@ -354,13 +447,20 @@ local function Refresh()
 			victimExists = 'not_checked', groupMatch = 'not_checked', aggro = 'not_checked', included = 'no',
 			health = 'not_checked', healthMax = 'not_checked', cast = 'not_checked',
 			interruptibility = 'not_checked', distance = 'not_checked', role = 'not_checked', order = 'not_checked' } })
+		if not inCombat then
+			rowOrder = {}
+			for index = 1, MAX_ROWS do rowOrder[index] = index end
+		end
 		PlaceRows()
 		return
 	end
 	local active = {}
 	local diagnostics = {}
 	local aggroRestricted = false
-	local groupUnits, groupUnitsState = GroupUnits()
+	local groupUnits, groupUnitsState = {}, nil
+	if type(UnitIsPlayerControlledOrGroupMember) ~= 'function' then
+		groupUnits, groupUnitsState = GroupUnits()
+	end
 	for _, plate in ipairs(plates) do
 		local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit) or (plate.unitFrame and plate.unitFrame.unit)
 		if type(unit) == 'string' then
@@ -381,6 +481,8 @@ local function Refresh()
 				diagnostic.alive = 'not_applicable'
 				diagnostic.aggro = 'not_applicable'
 			else
+				local cast = CallDisplay(UnitCastingInfo, unit)
+				local channel = CallDisplay(UnitChannelInfo, unit)
 				local attackable, attackableState = Read(UnitCanAttack, 'player', unit)
 				diagnostic.attackable = BooleanStatus(attackable, attackableState)
 				if attackable == nil then aggroRestricted = true end
@@ -397,33 +499,46 @@ local function Refresh()
 					diagnostic.aggro = 'not_applicable'
 				end
 				local distance, distanceState = ReadDistance(unit)
-				local role, roleLabel = Classify(unit)
+				local role, roleLabel = Classify(unit, cast, channel)
 				diagnostic.distance = distanceState
 				diagnostic.included = 'yes'
 				diagnostic.role = roleLabel
-				active[unit] = { unit = unit, role = role, distance = distance or math.huge,
+				active[unit] = { unit = unit, role = role, distance = distance, cast = cast, channel = channel,
 					attackable = attackable, dead = dead, aggro = aggro, aggroState = aggroState,
 					diagnostic = diagnostic }
 			end
 		else
-			-- Keep the fixed secure button visible and clearly marked when API values
-			-- are restricted; its click still targets the displayed nameplate token.
-			diagnostic.included = 'unknown'
-			active[unit] = { unit = unit, unavailable = true, diagnostic = diagnostic }
+			-- Keep malformed nameplate entries out of the roster; a nil key would abort
+			-- the entire refresh and leave every row stale.
+			aggroRestricted = true
+			diagnostics[#diagnostics + 1] = {
+				token = 'missing_unit_token', exists = 'unknown', attackable = 'unknown', alive = 'unknown',
+				victimExists = 'unknown', groupMatch = 'unknown', aggro = 'unknown', included = 'unknown',
+				role = 'unknown', order = 'unknown', health = 'unknown', healthMax = 'unknown',
+				cast = 'unknown', interruptibility = 'unknown', distance = 'unknown',
+			}
 		end
 	end
 	tracked = active
+	local orderChanged = false
+	if not inCombat then
+		local nextOrder = BuildRowOrder(active)
+		if not SameOrder(rowOrder, nextOrder) then rowOrder = nextOrder; orderChanged = true end
+	end
+	local rowPosition = {}
+	for position, index in ipairs(rowOrder) do rowPosition[index] = position end
 	for i = 1, MAX_ROWS do
 		local row = rows[i] or CreateRow(i)
 		local unit = 'nameplate' .. i
 		local entry = tracked[unit]
 		local diagnostic = entry and entry.diagnostic
-		if diagnostic then diagnostic.order = tostring(i) end
+		if diagnostic then diagnostic.order = tostring(rowPosition[i] or i) end
 		if entry then
 			row.unit = unit
 			local name
 			if not entry.unavailable then name = CallDisplay(UnitName, entry.unit) end
-			if name then pcall(row.name.SetText, row.name, name[1]) else row.name:SetText('Target data restricted') end
+			local nameDisplayed = name and name.n > 0 and pcall(row.name.SetText, row.name, name[1])
+			if not nameDisplayed then row.name:SetText('Target data restricted') end
 			local aggroText, aggroRed, aggroGreen, aggroBlue = '?', 0.8, 0.8, 0.8
 			if entry.unavailable then
 				aggroText = 'UNKNOWN'
@@ -448,27 +563,29 @@ local function Refresh()
 			local diagnostic = entry.diagnostic
 			diagnostic.health = DisplayStatus(UnitHealth, health)
 			diagnostic.healthMax = DisplayStatus(UnitHealthMax, maxHealth)
-			if maxHealth and health then
-				pcall(row.health.SetMinMaxValues, row.health, 0, maxHealth[1])
-				pcall(row.health.SetValue, row.health, health[1])
-			else
+			local healthDisplayed = false
+			if maxHealth and maxHealth.n > 0 and health and health.n > 0 then
+				local rangeOk = pcall(row.health.SetMinMaxValues, row.health, 0, maxHealth[1])
+				local valueOk = pcall(row.health.SetValue, row.health, health[1])
+				healthDisplayed = rangeOk and valueOk
+			end
+			if not healthDisplayed then
+				row.health:SetMinMaxValues(0, 100)
 				row.health:SetValue(0)
 			end
-			local cast, channel
-			if not entry.unavailable then
-				cast = CallDisplay(UnitCastingInfo, entry.unit)
-				channel = CallDisplay(UnitChannelInfo, entry.unit)
-			end
+			local cast, channel = entry.cast, entry.channel
 			local castStatus = DisplayStatus(UnitCastingInfo, cast)
 			local channelStatus = DisplayStatus(UnitChannelInfo, channel)
 			diagnostic.cast = castStatus == 'inactive' and channelStatus or castStatus
 			local castName, uninterruptible, startTimeMs, endTimeMs, isChannel
-			if castStatus == 'readable' then
+			local castActive = HasActiveCast(cast)
+			local channelActive = HasActiveCast(channel)
+			if castActive then
 				castName, uninterruptible, startTimeMs, endTimeMs = cast[1], cast[8], cast[4], cast[5]
 				if IsSecret(cast[8]) then diagnostic.interruptibility = 'secret'
 				elseif cast[8] == nil then diagnostic.interruptibility = 'unknown'
 				else diagnostic.interruptibility = 'readable' end
-			elseif channelStatus == 'readable' then
+			elseif channelActive then
 				castName, uninterruptible, startTimeMs, endTimeMs, isChannel = channel[1], channel[7], channel[4], channel[5], true
 				if IsSecret(channel[7]) then diagnostic.interruptibility = 'secret'
 				elseif channel[7] == nil then diagnostic.interruptibility = 'unknown'
@@ -476,28 +593,33 @@ local function Refresh()
 			else
 				diagnostic.interruptibility = diagnostic.cast == 'secret' and 'secret' or 'inactive'
 			end
-			if castStatus == 'readable' or channelStatus == 'readable' then
-				pcall(row.cast.name.SetText, row.cast.name, castName)
-				pcall(row.cast.SetMinMaxValues, row.cast, startTimeMs, endTimeMs)
-				pcall(row.cast.SetValue, row.cast, GetTime() * 1000)
+			if castActive or channelActive then
+				local nameOk = pcall(row.cast.name.SetText, row.cast.name, castName)
+				local rangeOk = pcall(row.cast.SetMinMaxValues, row.cast, startTimeMs, endTimeMs)
+				local valueOk = pcall(row.cast.SetValue, row.cast, GetTime() * 1000)
 				pcall(row.cast.SetReverseFill, row.cast, isChannel == true)
-				local colorSet
-				if C_CurveUtil and C_CurveUtil.EvaluateColorFromBoolean then
-					local ok, color = pcall(C_CurveUtil.EvaluateColorFromBoolean, uninterruptible, CreateColor(0.55, 0.55, 0.55), CreateColor(0.85, 0.55, 0.1))
-					if ok and not IsSecret(color) and color ~= nil then
-						local getRGBA = color.GetRGBA
-						if type(getRGBA) == 'function' then
-							local colorOk, red, green, blue, alpha = pcall(getRGBA, color)
-							if colorOk then
-								colorSet = pcall(row.cast.SetStatusBarColor, row.cast, red, green, blue, alpha)
-							end
+				if nameOk and rangeOk and valueOk then
+					local colorSet
+					if C_CurveUtil and C_CurveUtil.EvaluateColorFromBoolean then
+						local ok, color = pcall(C_CurveUtil.EvaluateColorFromBoolean, uninterruptible, CreateColor(0.55, 0.55, 0.55), CreateColor(0.85, 0.55, 0.1))
+						if ok then
+							-- The curve can return a secret color. Forward its components directly to
+							-- the secret-aware StatusBar API; do not inspect or compare them in Lua.
+							colorSet = pcall(function() row.cast:SetStatusBarColor(color:GetRGBA()) end)
 						end
 					end
+					if not colorSet then
+						if not IsSecret(uninterruptible) and uninterruptible == true then
+							row.cast:SetStatusBarColor(0.55, 0.55, 0.55)
+						else
+							row.cast:SetStatusBarColor(0.85, 0.55, 0.1)
+						end
+					end
+					row.cast:SetAlpha(1); row.cast.name:SetAlpha(1)
+				else
+					row.cast:SetMinMaxValues(0, 100); row.cast:SetValue(0); row.cast:SetAlpha(0)
+					row.cast.name:SetText('Cast data restricted'); row.cast.name:SetAlpha(1)
 				end
-				if not colorSet then
-					row.cast:SetStatusBarColor(0.85, 0.55, 0.1)
-				end
-				row.cast:SetAlpha(1); row.cast.name:SetAlpha(1)
 			else row.cast:SetAlpha(0); row.cast.name:SetAlpha(0) end
 			row:SetAlpha(1)
 		else
@@ -518,7 +640,7 @@ local function Refresh()
 		frame.status:SetText(hasAggro and '' or (next(active) and 'No visible nameplate is verified on your group' or 'No enemy nameplates'))
 	end
 	AppendDebugSample(diagnostics)
-	PlaceRows()
+	if orderChanged then PlaceRows() end
 end
 
 function ExtendedTarget.Toggle()
@@ -530,6 +652,10 @@ function ExtendedTarget.IsAvailable()
 	return IS_FOREVER
 end
 
+function ExtendedTarget.CanAdjustLayout()
+	return IS_FOREVER and not (InCombatLockdown and InCombatLockdown())
+end
+
 function ExtendedTarget.SetEnabled(enabled)
 	if not IS_FOREVER then return false end
 	local db = Database(); db.enabled = enabled == true; Refresh()
@@ -539,7 +665,21 @@ end
 function ExtendedTarget.SetOrientation(value)
 	if not IS_FOREVER then return false end
 	if InCombatLockdown and InCombatLockdown() then return false end
-	local db = Database(); db.orientation = value == 'HORIZONTAL' and value or 'VERTICAL'; scrollOffset = 0; Refresh()
+	local db = Database(); db.orientation = value == 'HORIZONTAL' and value or 'VERTICAL'; scrollOffset = 0
+	if rowContainer then rowContainer:SetAttribute('scrollOffset', 0) end
+	PlaceRows()
+	Refresh()
+	return true
+end
+
+function ExtendedTarget.SetRowScale(value)
+	if not IS_FOREVER or (InCombatLockdown and InCombatLockdown()) then return false end
+	local scale = tonumber(value)
+	if not scale then return false end
+	local db = Database(); db.rowScale = math.max(0.75, math.min(1.5, scale))
+	scrollOffset = 0
+	if rowContainer then rowContainer:SetAttribute('scrollOffset', 0) end
+	PlaceRows()
 	return true
 end
 
@@ -570,6 +710,8 @@ function ExtendedTarget.ClearDebugLog()
 	data.clickLog = {}
 	data.lineCount = 0
 	data.clickLineCount = 0
+	data.previousClickLog = nil
+	data.previousClickColumns = nil
 	data.updatedAt = nil
 	data.clickUpdatedAt = nil
 	lastDebugSample = 0
@@ -581,39 +723,52 @@ function ExtendedTarget.Reset()
 	if InCombatLockdown and InCombatLockdown() then return false end
 	local db = Database()
 	for key, value in pairs(DEFAULTS) do db[key] = value end
-	frame:ClearAllPoints(); frame:SetPoint(db.point, UIParent, db.point, db.x, db.y); frame:SetSize(db.width, db.height); Refresh()
+	scrollOffset = 0
+	if rowContainer then rowContainer:SetAttribute('scrollOffset', 0) end
+	frame:ClearAllPoints(); frame:SetPoint(db.point, UIParent, db.point, db.x, db.y); frame:SetSize(db.width, db.height); PlaceRows(); Refresh()
 	return true
 end
 
 if IS_FOREVER then
 	frame = CreateFrame('Frame', 'ProkinMinimapExtendedTargetFrame', UIParent, 'BackdropTemplate')
+	frame:Hide()
 	frame:SetClampedToScreen(true); frame:SetMovable(true); frame:SetResizable(true); frame:SetResizeBounds(180, 120, 600, 700)
 	frame:SetBackdrop({ bgFile = 'Interface/Tooltips/UI-Tooltip-Background', edgeFile = 'Interface/Tooltips/UI-Tooltip-Border', tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } }); frame:SetBackdropColor(0.02, 0.02, 0.02, 0.88)
 	frame.header = frame:CreateFontString(nil, 'OVERLAY', 'GameFontNormal'); frame.header:SetPoint('TOPLEFT', 8, -7); frame.header:SetText('Extended Targets')
-	frame.status = frame:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall'); frame.status:SetPoint('CENTER'); frame.status:SetText('Waiting for nameplates')
-	scrollFrame = CreateFrame('ScrollFrame', 'ProkinMinimapExtendedTargetScrollFrame', frame, 'UIPanelScrollFrameTemplate')
-	scrollFrame:SetPoint('TOPLEFT', frame, 'TOPLEFT', 10, -28); scrollFrame:SetPoint('BOTTOMRIGHT', frame, 'BOTTOMRIGHT', -24, 8)
-	scrollFrame:SetClipsChildren(true)
-	scrollFrame:EnableMouseWheel(true)
-	scrollFrame:SetScript('OnMouseWheel', function(self, delta)
-		if Database().orientation == 'VERTICAL' then
-			local maxOffset = math.max(0, MAX_ROWS * ROW_HEIGHT - self:GetHeight())
-			scrollOffset = math.max(0, math.min(maxOffset, scrollOffset - delta * ROW_HEIGHT))
-			self:SetVerticalScroll(scrollOffset)
-		else
-			local maxOffset = math.max(0, MAX_ROWS * (CARD_WIDTH + 4) - self:GetWidth())
-			scrollOffset = math.max(0, math.min(maxOffset, scrollOffset - delta * (CARD_WIDTH + 4)))
-			self:SetHorizontalScroll(scrollOffset)
+	frame.status = frame:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall'); frame.status:SetPoint('TOPLEFT', frame, 'TOPLEFT', 8, -20); frame.status:SetPoint('TOPRIGHT', frame, 'TOPRIGHT', -8, -20); frame.status:SetJustifyH('LEFT'); frame.status:SetText('Waiting for nameplates')
+	viewportFrame = CreateFrame('Frame', 'ProkinMinimapExtendedTargetScrollFrame', frame)
+	viewportFrame:SetPoint('TOPLEFT', frame, 'TOPLEFT', 10, -38); viewportFrame:SetPoint('BOTTOMRIGHT', frame, 'BOTTOMRIGHT', -24, 8)
+	viewportFrame:SetClipsChildren(true)
+	viewportFrame:SetScript('OnSizeChanged', function(self)
+		if not (InCombatLockdown and InCombatLockdown()) then
+			PlaceRows()
 		end
 	end)
-	scrollFrame:SetScript('OnSizeChanged', function(self)
-		if not (InCombatLockdown and InCombatLockdown()) and scrollFrame.ScrollBar then scrollFrame.ScrollBar:Hide() end
-	end)
-	rowContainer = CreateFrame('Frame', nil, scrollFrame)
-	scrollFrame:SetScrollChild(rowContainer)
+	rowContainer = CreateFrame('Frame', nil, viewportFrame, 'SecureHandlerMouseWheelTemplate')
+	rowContainer:EnableMouseWheel(true)
+	rowContainer:SetAttribute('_onmousewheel', [[
+		local offset = self:GetAttribute('scrollOffset') or 0
+		local maximum = self:GetAttribute('maxScrollOffset') or 0
+		local step = self:GetAttribute('scrollStep') or 42
+		offset = offset - (delta * step)
+		if offset < 0 then offset = 0 elseif offset > maximum then offset = maximum end
+		self:SetAttribute('scrollOffset', offset)
+		self:ClearAllPoints()
+		if self:GetAttribute('scrollHorizontal') then
+			self:SetPoint('TOPLEFT', '$parent', 'TOPLEFT', -offset, 0)
+		else
+			self:SetPoint('TOPLEFT', '$parent', 'TOPLEFT', 0, -offset)
+		end
+	]])
 	frame:EnableMouse(true)
 	frame:SetScript('OnMouseDown', function(self, button) local db = Database(); if button == 'LeftButton' and not db.locked and not (InCombatLockdown and InCombatLockdown()) then self:StartMoving() end end)
-	frame:SetScript('OnMouseUp', function(self) self:StopMovingOrSizing(); local db = Database(); local _, _, _, x, y = self:GetPoint(); db.x, db.y = x or 0, y or 0 end)
+	frame:SetScript('OnMouseUp', function(self)
+		if InCombatLockdown and InCombatLockdown() then return end
+		self:StopMovingOrSizing()
+		local db = Database()
+		local _, _, _, x, y = self:GetPoint()
+		db.x, db.y = x or 0, y or 0
+	end)
 	frame.header:SetPoint('TOPRIGHT', -8, -7)
 	frame.dragHandle = CreateFrame('Button', nil, frame)
 	frame.dragHandle:SetPoint('TOPLEFT', frame, 'TOPLEFT', 3, -3)
@@ -624,6 +779,7 @@ if IS_FOREVER then
 		if button == 'LeftButton' and not Database().locked and not (InCombatLockdown and InCombatLockdown()) then frame:StartMoving() end
 	end)
 	frame.dragHandle:SetScript('OnMouseUp', function()
+		if InCombatLockdown and InCombatLockdown() then return end
 		frame:StopMovingOrSizing()
 		local db = Database()
 		local _, _, _, x, y = frame:GetPoint()
@@ -632,10 +788,20 @@ if IS_FOREVER then
 	frame.resize = CreateFrame('Button', nil, frame); frame.resize:SetSize(16, 16); frame.resize:SetPoint('BOTTOMRIGHT', -2, 2); frame.resize:EnableMouse(true)
 	frame.resize:SetNormalTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]]); frame.resize:SetHighlightTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Highlight]]); frame.resize:SetPushedTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Down]])
 	frame.resize:SetScript('OnMouseDown', function() if not (InCombatLockdown and InCombatLockdown()) then frame:StartSizing('BOTTOMRIGHT') end end)
-	frame.resize:SetScript('OnMouseUp', function() frame:StopMovingOrSizing(); local db = Database(); db.width, db.height = frame:GetSize(); Refresh() end)
+	frame.resize:SetScript('OnMouseUp', function()
+		if InCombatLockdown and InCombatLockdown() then return end
+		frame:StopMovingOrSizing()
+		local db = Database()
+		db.width, db.height = frame:GetSize()
+		PlaceRows()
+		Refresh()
+	end)
 	local events = CreateFrame('Frame')
 	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_TARGET', 'UNIT_HEALTH', 'UNIT_MAXHEALTH', 'UNIT_SPELLCAST_START', 'UNIT_SPELLCAST_STOP', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_INTERRUPTED', 'GROUP_ROSTER_UPDATE', 'PLAYER_ENTERING_WORLD', 'PLAYER_REGEN_ENABLED' }) do events:RegisterEvent(event) end
-	events:SetScript('OnEvent', function(_, event)
+	events:SetScript('OnEvent', function(_, event, unit)
+		if event == 'NAME_PLATE_UNIT_REMOVED' or event == 'NAME_PLATE_UNIT_ADDED' then
+			if type(unit) == 'string' then observedCasters[unit] = nil end
+		end
 		if event == 'PLAYER_REGEN_ENABLED' then PlaceRows() end
 		Refresh()
 	end)
@@ -644,6 +810,8 @@ if IS_FOREVER then
 		local db = Database()
 		frame:SetSize(db.width, db.height); frame:ClearAllPoints(); frame:SetPoint(db.point, UIParent, db.point, db.x, db.y)
 		for i = 1, MAX_ROWS do CreateRow(i) end
+		for i = 1, MAX_ROWS do rowOrder[i] = i end
+		initialized = true
 		PlaceRows()
 		ExtendedTarget.SetLocked(db.locked); frame:SetShown(db.enabled); Refresh()
 	end)

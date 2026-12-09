@@ -3013,12 +3013,16 @@ local function SyncOptionsWindow()
 	optionsFrame.shareLocation:SetEnabled(friendMap ~= nil and not friendMap.OpenMapLoaded())
 	optionsFrame.showThreatDifferential:SetChecked(db.showThreatDifferential ~= false)
 	local extendedTarget = _G.ProkinMinimapExtendedTarget
+	local canAdjustExtendedTarget = extendedTarget ~= nil and extendedTarget.IsAvailable() and extendedTarget.CanAdjustLayout()
 	optionsFrame.extendedTargetEnabled:SetChecked(db.extendedTarget and db.extendedTarget.enabled ~= false)
 	optionsFrame.extendedTargetEnabled:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
 	optionsFrame.extendedTargetOrientation:SetText(db.extendedTarget and db.extendedTarget.orientation == 'HORIZONTAL' and 'Orientation: Horizontal' or 'Orientation: Vertical')
-	optionsFrame.extendedTargetOrientation:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
+	optionsFrame.extendedTargetOrientation:SetEnabled(canAdjustExtendedTarget)
 	optionsFrame.extendedTargetLock:SetText(db.extendedTarget and db.extendedTarget.locked and 'Unlock Extended Target' or 'Lock Extended Target')
-	optionsFrame.extendedTargetLock:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
+	optionsFrame.extendedTargetLock:SetEnabled(canAdjustExtendedTarget)
+	local rowScale = db.extendedTarget and tonumber(db.extendedTarget.rowScale) or 1
+	optionsFrame.extendedTargetScale:SetText(string.format('Row Scale: %d%%', math.floor((rowScale or 1) * 100 + 0.5)))
+	optionsFrame.extendedTargetScale:SetEnabled(canAdjustExtendedTarget)
 	local marker = _G.ProkinMinimapMarker
 	optionsFrame.smartMarking:SetChecked(marker and marker.GetSettings().enabled)
 	optionsFrame.smartMarking:SetEnabled(marker ~= nil)
@@ -3443,8 +3447,23 @@ local function EnsureOptionsWindow()
 		if module then module.SetLocked(not db.locked) end
 		SyncOptionsWindow()
 	end)
+	frame.extendedTargetScale = CreateFrame('Button', nil, frame, 'UIPanelButtonTemplate')
+	frame.extendedTargetScale:SetSize(180, 22)
+	frame.extendedTargetScale:SetPoint('TOPLEFT', frame.extendedTargetOrientation, 'BOTTOMLEFT', 0, -4)
+	frame.extendedTargetScale:SetScript('OnClick', function()
+		local module = _G.ProkinMinimapExtendedTarget
+		local db = GetDatabase().extendedTarget or {}
+		local current = tonumber(db.rowScale) or 1
+		local steps = { 0.75, 1, 1.25, 1.5 }
+		local nextScale = steps[1]
+		for index, scale in ipairs(steps) do
+			if math.abs(current - scale) < 0.01 then nextScale = steps[index % #steps + 1]; break end
+		end
+		if module then module.SetRowScale(nextScale) end
+		SyncOptionsWindow()
+	end)
 
-	frame.smartMarking:SetPoint('TOPLEFT', frame.extendedTargetOrientation, 'BOTTOMLEFT', -28, -8)
+	frame.smartMarking:SetPoint('TOPLEFT', frame.extendedTargetScale, 'BOTTOMLEFT', -28, -8)
 	frame.smartMarking:SetScript('OnClick', function(self)
 		local marker = _G.ProkinMinimapMarker
 		if marker then
@@ -3544,7 +3563,7 @@ OpenOptionsWindow = function()
 end
 
 local function ShowHelp()
-	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat, /pkm xtarget [toggle|vertical|horizontal|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
+	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat, /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
 end
 
 local function HandleSlashCommand(message)
@@ -3603,13 +3622,20 @@ local function HandleSlashCommand(message)
 		elseif action == '' or action == 'toggle' then
 			extendedTarget.Toggle()
 		elseif action == 'vertical' then
-			extendedTarget.SetOrientation('VERTICAL')
+			if not extendedTarget.SetOrientation('VERTICAL') then Print('Extended Target layout can only change out of combat.') end
 		elseif action == 'horizontal' then
-			extendedTarget.SetOrientation('HORIZONTAL')
+			if not extendedTarget.SetOrientation('HORIZONTAL') then Print('Extended Target layout can only change out of combat.') end
+		elseif action:match('^scale%s+') then
+			local scale = tonumber(action:match('^scale%s+([%d%.]+)$'))
+			if scale and extendedTarget.SetRowScale(scale) then
+				Print(string.format('Extended Target row scale set to %.2fx (range 0.75-1.50).', math.max(0.75, math.min(1.5, scale))))
+			else
+				Print('Usage: /pkm xtarget scale <0.75-1.50> (out of combat)')
+			end
 		elseif action == 'lock' or action == 'unlock' then
-			extendedTarget.SetLocked(action == 'lock')
+			if not extendedTarget.SetLocked(action == 'lock') then Print('Extended Target layout can only change out of combat.') end
 		elseif action == 'reset' then
-			extendedTarget.Reset()
+			if not extendedTarget.Reset() then Print('Extended Target layout can only reset out of combat.') end
 		elseif action == 'debug' or action:match('^debug%s+') then
 			local debugAction = action:match('^debug%s*(%S*)$') or ''
 			if debugAction == 'on' then
@@ -3626,7 +3652,7 @@ local function HandleSlashCommand(message)
 				Print(string.format('Extended Target diagnostics %s; %d text lines%s. Saved in WTF/.../SavedVariables/Prokin-Minimap.lua as ProkinMinimapExtendedTargetDebug. Use /reload or log out to write the latest data.', enabled and 'ON' or 'OFF', lineCount, updatedAt and ('; last sample ' .. updatedAt) or ''))
 			end
 		else
-			Print('Usage: /pkm xtarget [toggle|vertical|horizontal|lock|unlock|reset|debug [on|off|status|clear]]')
+			Print('Usage: /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]]')
 		end
 		return
 	end

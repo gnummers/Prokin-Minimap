@@ -1,3 +1,19 @@
+## v1.0.73-alpha
+- Check enemy target membership with Forever's `UnitIsPlayerControlledOrGroupMember` API, retaining `UnitIsUnit` comparisons only as a fallback
+- Remove the default target action so only hostile nameplate clicks target; friendly and neutral rows no longer fall through to a target action
+- Keep click diagnostics from older schemas separate so the new header only describes current-format rows
+- Replace direct ScrollFrame scroll calls with secure mouse-wheel handling that moves the secure row container in combat
+- Clamp the saved scroll position when resizing the window so newly exposed rows do not remain scrolled out of view
+- Guard drag and resize release handlers against combat lockdown if combat begins during a layout gesture
+
+## v1.0.72-alpha
+- Fix secure combat targeting on clients with `ActionButtonUseKeyDown` enabled by explicitly matching the secure button's execution phase to its registered LeftButtonUp click
+- Record the secure button's `useOnKeyDown` setting with click diagnostics so future target-switch failures can distinguish configuration from client behavior
+- Add persistent row scaling from 0.75x to 1.50x with `/pkm xtarget scale <value>`; apply geometry changes outside combat
+- Reorder by known caster/ranged role and proximity outside combat, then freeze row positions in combat to preserve secure click targets
+- Avoid repeating secure row anchoring on every scan when order is unchanged
+- Keep the Extended Target feature marked experimental pending the live solo, party, and raid feasibility matrix
+
 ## v1.0.71 (alpha)
 - Show your threat as one plain number while soloing without a pet; when hidden threat values prevent calculating a differential, display your own threat with the game's readable threat-status color
 - Defer Extended Target window visibility changes until combat ends so refreshes do not call protected `Show()` or `Hide()` functions during combat
