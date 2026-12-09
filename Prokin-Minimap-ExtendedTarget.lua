@@ -314,10 +314,18 @@ local function Classify(unit)
 	return 3, 'unclassified'
 end
 
+local function UpdateFrameVisibility()
+	if not frame or (InCombatLockdown and InCombatLockdown()) then return end
+	local shouldShow = Database().enabled == true
+	if frame:IsShown() ~= shouldShow then frame:SetShown(shouldShow) end
+end
+
 local function Refresh()
 	if not frame or not IS_FOREVER then return end
 	local db = Database()
-	if not db.enabled then frame:Hide() end
+	-- Secure target rows protect their parent window during combat. Defer any
+	-- parent Show/Hide transition until PLAYER_REGEN_ENABLED calls Refresh again.
+	UpdateFrameVisibility()
 	local plates, platesState = Read(C_NamePlate and C_NamePlate.GetNamePlates)
 	if type(plates) ~= 'table' then
 		tracked = {}
@@ -455,7 +463,6 @@ local function Refresh()
 	end
 	AppendDebugSample(diagnostics)
 	PlaceRows()
-	if db.enabled then frame:Show() end
 end
 
 function ExtendedTarget.Toggle()

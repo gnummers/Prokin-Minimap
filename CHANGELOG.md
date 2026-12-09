@@ -1,3 +1,7 @@
+## v1.0.70 (alpha)
+- Defer Extended Target window visibility changes until combat ends so refreshes do not call protected `Show()` or `Hide()` functions during combat
+- Please test the Extended Target window in and out of combat with Moose
+
 ## v1.0.69 (alpha)
 - Switch Extended Target rows to `SecureActionButtonTemplate` so hardware clicks use the secure target action path on Forever, including in combat
 - Record the selected secure button template and explain click-result semantics in the SavedVariables debug log
