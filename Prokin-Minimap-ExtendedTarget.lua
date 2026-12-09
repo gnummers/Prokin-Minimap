@@ -17,7 +17,6 @@ local MAX_DEBUG_LINES = 9000
 local MAX_DEBUG_CLICK_LINES = 500
 local tracked = {}
 local rows = {}
-local observedCasters = {}
 local elapsedSinceScan = 0
 local lastDebugSample = 0
 local scrollOffset = 0
@@ -254,7 +253,7 @@ local function CreateRow(index)
 	row.visual:SetBackdrop({ bgFile = 'Interface/Tooltips/UI-Tooltip-Background', edgeFile = 'Interface/Tooltips/UI-Tooltip-Border', tile = true, tileSize = 16, edgeSize = 10, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
 	row.visual:SetBackdropColor(0.05, 0.05, 0.05, 0.92)
 	row.name = row.visual:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
-	row.name:SetPoint('TOPLEFT', 7, -4); row.name:SetPoint('TOPRIGHT', -7, -4); row.name:SetJustifyH('LEFT')
+	row.name:SetPoint('TOPLEFT', 7, -4); row.name:SetJustifyH('LEFT')
 	row.health = CreateFrame('StatusBar', nil, row.visual)
 	row.health:SetPoint('TOPLEFT', 7, -20); row.health:SetPoint('TOPRIGHT', -7, -20); row.health:SetHeight(7)
 	row.health:SetStatusBarTexture('Interface/TargetingFrame/UI-StatusBar')
@@ -263,8 +262,16 @@ local function CreateRow(index)
 	row.cast = CreateFrame('StatusBar', nil, row.visual)
 	row.cast:SetPoint('TOPLEFT', row.health, 'BOTTOMLEFT', 0, -3); row.cast:SetPoint('TOPRIGHT', row.health, 'BOTTOMRIGHT', 0, -3); row.cast:SetHeight(6)
 	row.cast:SetStatusBarTexture('Interface/TargetingFrame/UI-StatusBar'); row.cast:SetMinMaxValues(0, 100)
+	row.cast:SetAlpha(0)
 	row.cast.name = row.visual:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall')
 	row.cast.name:SetPoint('LEFT', row.cast, 'LEFT', 2, 0); row.cast.name:SetPoint('RIGHT', row.cast, 'RIGHT', -2, 0); row.cast.name:SetJustifyH('LEFT')
+	row.cast.name:SetAlpha(0)
+	row.aggro = row.visual:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall')
+	row.aggro:SetPoint('TOPRIGHT', row.visual, 'TOPRIGHT', -7, -4)
+	row.aggro:SetJustifyH('RIGHT')
+	row.aggro:SetText('?')
+	row.aggro:SetTextColor(0.8, 0.8, 0.8)
+	row.name:SetPoint('TOPRIGHT', row.visual, 'TOPRIGHT', -48, -4)
 	row:SetScript('OnEnter', function(self) if self.unit then GameTooltip:SetOwner(self, 'ANCHOR_RIGHT'); GameTooltip:SetUnit(self.unit); GameTooltip:Show() end end)
 	row:SetScript('OnLeave', GameTooltip_Hide)
 	row:SetScript('PostClick', function(self, button) AppendClickDebug(self, button) end)
@@ -300,16 +307,13 @@ local function Classify(unit)
 	local role = id and ExtendedTarget.MOB_ROLES and ExtendedTarget.MOB_ROLES[id]
 	if role == 'CASTER' then return 1, 'caster' end
 	if role == 'RANGED' then return 2, 'ranged' end
-	if observedCasters[unit] then return 1, 'caster' end
 	local cast = CallDisplay(UnitCastingInfo, unit)
 	if DisplayStatus(UnitCastingInfo, cast) == 'readable' then
-		observedCasters[unit] = true
-		return 1, 'caster'
+		return 1, 'casting'
 	end
 	local channel = CallDisplay(UnitChannelInfo, unit)
 	if DisplayStatus(UnitChannelInfo, channel) == 'readable' then
-		observedCasters[unit] = true
-		return 1, 'caster'
+		return 1, 'channeling'
 	end
 	return 3, 'unclassified'
 end
@@ -326,14 +330,26 @@ local function Refresh()
 	-- Secure target rows protect their parent window during combat. Defer any
 	-- parent Show/Hide transition until PLAYER_REGEN_ENABLED calls Refresh again.
 	UpdateFrameVisibility()
+	local inCombat = InCombatLockdown and InCombatLockdown()
+	if not db.enabled then
+		if inCombat then frame.status:SetText('Disabled; window will hide after combat') end
+		return
+	end
 	local plates, platesState = Read(C_NamePlate and C_NamePlate.GetNamePlates)
 	if type(plates) ~= 'table' then
 		tracked = {}
 		for _, row in ipairs(rows) do
-			row:Hide()
+			-- Do not hide secure buttons here. Their unit watches own visibility;
+			-- keeping a visible placeholder prevents a stale clickable row appearing blank.
 			row.unit = nil
+			row.name:SetText('Target data unavailable')
+			row.aggro:SetText('UNKNOWN')
+			row.health:SetValue(0)
+			row.cast:SetAlpha(0)
+			row.cast.name:SetAlpha(0)
+			row:SetAlpha(1)
 		end
-		frame.status:SetText('Enemy nameplates are unavailable')
+		frame.status:SetText(inCombat and 'Nameplate data unavailable; preserving secure rows' or 'Enemy nameplates are unavailable')
 		AppendDebugSample({ { token = 'nameplates_api', exists = platesState, attackable = 'not_checked', alive = 'not_checked',
 			victimExists = 'not_checked', groupMatch = 'not_checked', aggro = 'not_checked', included = 'no',
 			health = 'not_checked', healthMax = 'not_checked', cast = 'not_checked',
@@ -360,29 +376,40 @@ local function Refresh()
 			local exists, existsState = Read(UnitExists, unit)
 			diagnostic.exists = BooleanStatus(exists, existsState)
 			if exists == nil then aggroRestricted = true end
-			if exists then
+			if exists == false then
+				diagnostic.attackable = 'not_applicable'
+				diagnostic.alive = 'not_applicable'
+				diagnostic.aggro = 'not_applicable'
+			else
 				local attackable, attackableState = Read(UnitCanAttack, 'player', unit)
 				diagnostic.attackable = BooleanStatus(attackable, attackableState)
 				if attackable == nil then aggroRestricted = true end
-				if attackable then
-					local dead, deadState = Read(UnitIsDeadOrGhost, unit)
-					diagnostic.alive = dead == false and 'yes' or (dead == true and 'no' or deadState)
-					if dead == nil then aggroRestricted = true end
-					if dead == false then
-						local aggro, aggroState = IsAggro(unit, diagnostic, groupUnits, groupUnitsState)
-						diagnostic.aggro = BooleanStatus(aggro, aggroState)
-						if aggro == nil then aggroRestricted = true end
-						if aggro then
-							local distance, distanceState = ReadDistance(unit)
-							local role, roleLabel = Classify(unit)
-							diagnostic.distance = distanceState
-							diagnostic.included = 'yes'
-							diagnostic.role = roleLabel
-							active[unit] = { unit = unit, role = role, distance = distance or math.huge, diagnostic = diagnostic }
-						end
-					end
+				local dead, deadState = Read(UnitIsDeadOrGhost, unit)
+				diagnostic.alive = dead == false and 'yes' or (dead == true and 'no' or deadState)
+				if dead == nil then aggroRestricted = true end
+				local aggro, aggroState
+				if attackable and dead == false then
+					aggro, aggroState = IsAggro(unit, diagnostic, groupUnits, groupUnitsState)
+					diagnostic.aggro = BooleanStatus(aggro, aggroState)
+					if aggro == nil then aggroRestricted = true end
+				else
+					diagnostic.groupMatch = 'not_applicable'
+					diagnostic.aggro = 'not_applicable'
 				end
+				local distance, distanceState = ReadDistance(unit)
+				local role, roleLabel = Classify(unit)
+				diagnostic.distance = distanceState
+				diagnostic.included = 'yes'
+				diagnostic.role = roleLabel
+				active[unit] = { unit = unit, role = role, distance = distance or math.huge,
+					attackable = attackable, dead = dead, aggro = aggro, aggroState = aggroState,
+					diagnostic = diagnostic }
 			end
+		else
+			-- Keep the fixed secure button visible and clearly marked when API values
+			-- are restricted; its click still targets the displayed nameplate token.
+			diagnostic.included = 'unknown'
+			active[unit] = { unit = unit, unavailable = true, diagnostic = diagnostic }
 		end
 	end
 	tracked = active
@@ -394,19 +421,44 @@ local function Refresh()
 		if diagnostic then diagnostic.order = tostring(i) end
 		if entry then
 			row.unit = unit
-			local name = CallDisplay(UnitName, entry.unit)
-			if name then pcall(row.name.SetText, row.name, name[1]) end
-			local maxHealth = CallDisplay(UnitHealthMax, entry.unit)
-			local health = CallDisplay(UnitHealth, entry.unit)
+			local name
+			if not entry.unavailable then name = CallDisplay(UnitName, entry.unit) end
+			if name then pcall(row.name.SetText, row.name, name[1]) else row.name:SetText('Target data restricted') end
+			local aggroText, aggroRed, aggroGreen, aggroBlue = '?', 0.8, 0.8, 0.8
+			if entry.unavailable then
+				aggroText = 'UNKNOWN'
+			elseif entry.attackable == false then
+				aggroText, aggroRed, aggroGreen, aggroBlue = 'FRIEND', 0.65, 0.75, 0.9
+			elseif entry.dead == true then
+				aggroText, aggroRed, aggroGreen, aggroBlue = 'DEAD', 0.65, 0.65, 0.65
+			elseif entry.aggro == true then
+				aggroText, aggroRed, aggroGreen, aggroBlue = 'AGGRO', 1, 0.35, 0.2
+			elseif entry.aggro == false then
+				aggroText, aggroRed, aggroGreen, aggroBlue = 'OTHER', 0.7, 0.7, 0.7
+			else
+				aggroText = 'UNKNOWN'
+			end
+			row.aggro:SetText(aggroText)
+			row.aggro:SetTextColor(aggroRed, aggroGreen, aggroBlue)
+			local maxHealth, health
+			if not entry.unavailable then
+				maxHealth = CallDisplay(UnitHealthMax, entry.unit)
+				health = CallDisplay(UnitHealth, entry.unit)
+			end
 			local diagnostic = entry.diagnostic
 			diagnostic.health = DisplayStatus(UnitHealth, health)
 			diagnostic.healthMax = DisplayStatus(UnitHealthMax, maxHealth)
 			if maxHealth and health then
 				pcall(row.health.SetMinMaxValues, row.health, 0, maxHealth[1])
 				pcall(row.health.SetValue, row.health, health[1])
+			else
+				row.health:SetValue(0)
 			end
-			local cast = CallDisplay(UnitCastingInfo, entry.unit)
-			local channel = CallDisplay(UnitChannelInfo, entry.unit)
+			local cast, channel
+			if not entry.unavailable then
+				cast = CallDisplay(UnitCastingInfo, entry.unit)
+				channel = CallDisplay(UnitChannelInfo, entry.unit)
+			end
 			local castStatus = DisplayStatus(UnitCastingInfo, cast)
 			local channelStatus = DisplayStatus(UnitChannelInfo, channel)
 			diagnostic.cast = castStatus == 'inactive' and channelStatus or castStatus
@@ -445,21 +497,25 @@ local function Refresh()
 				if not colorSet then
 					row.cast:SetStatusBarColor(0.85, 0.55, 0.1)
 				end
-				row.cast:Show(); row.cast.name:Show()
-			else row.cast:Hide(); row.cast.name:Hide() end
+				row.cast:SetAlpha(1); row.cast.name:SetAlpha(1)
+			else row.cast:SetAlpha(0); row.cast.name:SetAlpha(0) end
 			row:SetAlpha(1)
 		else
 			row.unit = nil
-			row.name:SetText('')
+			row.name:SetText('Target data unavailable')
+			row.aggro:SetText('UNKNOWN')
+			row.aggro:SetTextColor(0.8, 0.8, 0.8)
 			row.health:SetValue(0)
-			row.cast:Hide(); row.cast.name:Hide()
-			row:SetAlpha(0)
+			row.cast:SetAlpha(0); row.cast.name:SetAlpha(0)
+			row:SetAlpha(1)
 		end
 	end
 	if aggroRestricted then
 		frame.status:SetText('Aggro data restricted; target list may be incomplete')
 	else
-	frame.status:SetText(next(active) and '' or 'No verified party or raid aggro')
+		local hasAggro = false
+		for _, entry in pairs(active) do if entry.aggro == true then hasAggro = true; break end end
+		frame.status:SetText(hasAggro and '' or (next(active) and 'No visible nameplate is verified on your group' or 'No enemy nameplates'))
 	end
 	AppendDebugSample(diagnostics)
 	PlaceRows()
@@ -489,6 +545,7 @@ end
 
 function ExtendedTarget.SetLocked(locked)
 	if not IS_FOREVER then return false end
+	if InCombatLockdown and InCombatLockdown() then return false end
 	local db = Database(); db.locked = locked == true
 	if frame then frame:EnableMouse(not db.locked); frame.resize:SetShown(not db.locked) end
 	return true
@@ -550,7 +607,7 @@ if IS_FOREVER then
 		end
 	end)
 	scrollFrame:SetScript('OnSizeChanged', function(self)
-		if scrollFrame.ScrollBar then scrollFrame.ScrollBar:Hide() end
+		if not (InCombatLockdown and InCombatLockdown()) and scrollFrame.ScrollBar then scrollFrame.ScrollBar:Hide() end
 	end)
 	rowContainer = CreateFrame('Frame', nil, scrollFrame)
 	scrollFrame:SetScrollChild(rowContainer)
@@ -578,12 +635,7 @@ if IS_FOREVER then
 	frame.resize:SetScript('OnMouseUp', function() frame:StopMovingOrSizing(); local db = Database(); db.width, db.height = frame:GetSize(); Refresh() end)
 	local events = CreateFrame('Frame')
 	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_TARGET', 'UNIT_HEALTH', 'UNIT_MAXHEALTH', 'UNIT_SPELLCAST_START', 'UNIT_SPELLCAST_STOP', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_INTERRUPTED', 'GROUP_ROSTER_UPDATE', 'PLAYER_ENTERING_WORLD', 'PLAYER_REGEN_ENABLED' }) do events:RegisterEvent(event) end
-	events:SetScript('OnEvent', function(_, event, unit)
-		if event == 'NAME_PLATE_UNIT_REMOVED' or event == 'NAME_PLATE_UNIT_ADDED' then
-			if type(unit) == 'string' then observedCasters[unit] = nil end
-		elseif event == 'PLAYER_ENTERING_WORLD' then
-			observedCasters = {}
-		end
+	events:SetScript('OnEvent', function(_, event)
 		if event == 'PLAYER_REGEN_ENABLED' then PlaceRows() end
 		Refresh()
 	end)

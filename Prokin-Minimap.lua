@@ -3407,7 +3407,7 @@ local function EnsureOptionsWindow()
 		SetFriendMapOption('share', self:GetChecked() and true or false)
 	end)
 
-	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show one signed threat difference beside each enemy nameplate in combat (Plater or Blizzard nameplates): your threat compared with the current aggro holder, or the strongest challenger when you hold aggro. Red means you have aggro; otherwise the colour shifts from green toward orange as you approach pulling aggro. Mobs whose threat the game hides show nothing.')
+	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show your threat beside each enemy nameplate in combat (Plater or Blizzard nameplates). When truly solo without a pet, show your threat as one plain number; otherwise show the signed difference from the current aggro holder, or the strongest challenger when you hold aggro. Red means you have aggro; otherwise the colour shifts from green toward orange as you approach pulling aggro. When hidden values prevent calculating a difference, show your own threat value.')
 	frame.showThreatDifferential:SetPoint('TOPLEFT', frame.shareLocation, 'BOTTOMLEFT', 0, -8)
 	frame.showThreatDifferential:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)
@@ -3419,7 +3419,7 @@ local function EnsureOptionsWindow()
 		end
 	end)
 
-	frame.extendedTargetEnabled = CreateOptionsCheckbox(frame, 'Extended Target Window', 'Show hostile nameplate targets that the addon can verify are targeting you or your party/raid. Some combat values can be hidden by WoW: Forever.')
+	frame.extendedTargetEnabled = CreateOptionsCheckbox(frame, 'Extended Target Window', 'Show each visible nameplate with its aggro state, health and cast. AGGRO means it targets you or a visible group/raid member; restricted data appears as UNKNOWN. Some combat values can be hidden by WoW: Forever.')
 	frame.extendedTargetEnabled:SetPoint('TOPLEFT', frame.showThreatDifferential, 'BOTTOMLEFT', 0, -8)
 	frame.extendedTargetEnabled:SetScript('OnClick', function(self)
 		local module = _G.ProkinMinimapExtendedTarget

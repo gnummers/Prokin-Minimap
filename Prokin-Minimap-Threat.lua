@@ -3,10 +3,12 @@
 -- Each enemy nameplate in combat gets one signed threat gap: your threat minus the threat of the
 -- current aggro holder. When you hold aggro, it compares you with the highest-threat challenger.
 -- Red means you hold aggro; while another unit holds aggro, the colour shifts from green toward
--- red as your threat approaches theirs. The value is hidden if the game hides threat numbers.
+-- orange as your threat approaches theirs. If the holder's value is secret, your scaled threat
+-- percentage can still give the gap; if your own values are secret too, only your threat is shown.
 --
 -- WoW Forever hides threat numbers from addons for some mobs (see C_Secrets
--- .ShouldUnitThreatValuesBeSecret). Those plates show nothing rather than a guess.
+-- .ShouldUnitThreatValuesBeSecret). Those plates show your own value, since a differential cannot
+-- be calculated while values are secret.
 --
 -- Methods: the pull point from the scaled threat percentage, the tank's lead to the next
 -- player's pull point, the melee warning, the colour steps and the nameplate limit follow Zyin's
@@ -173,6 +175,11 @@ function Threat.Differential(mob)
 	if not me then
 		return nil
 	end
+	-- With no group and no active pet, there is no other unit to compare against. Show the
+	-- player's actual threat as one plain value instead of a signed differential.
+	if not IsInGroup() and not IsInRaid() and not SafeCall(UnitExists, 'pet') then
+		return Threat.Format(me.value), me.isTanking and 1 or 0.41, me.isTanking and 0.01 or 1, 0, 11
+	end
 
 	local holder, nextHighest
 	for _, unit in ipairs(Threat.GroupUnits()) do
@@ -198,61 +205,39 @@ function Threat.Differential(mob)
 		return '+' .. Threat.Format(math.max(difference, 0)), 1, 0.01, 0, step.size
 	end
 
-	if not holder then
-		return nil
-	end
-	difference = me.value - holder.value
-	-- Keep the danger gradient green at a wide gap and move through yellow/orange toward red.
 	local inMelee = SafeCall(CheckInteractDistance, mob, 3)
 	if inMelee == nil then
 		inMelee = not (me.scaled > 0 and me.raw / me.scaled > Threat.RANGED_RATIO)
 	end
+	-- The player's scaled threat percentage is already measured against the aggro holder. Use it
+	-- when a pet is tanking but the game's API hides the pet's own threat value.
 	local pullAt = PullPoint(me, holder, inMelee)
+	if not holder and not (me.scaled > 0 and me.value > 0) then
+		return nil
+	end
+	difference = holder and (me.value - holder.value) or (me.value - (pullAt or me.value))
+	-- Keep the danger gradient green at a wide gap and move through yellow/orange toward red.
 	distance = pullAt and math.max(0, pullAt - me.value) or math.max(0, -difference)
 	local step = distance <= 0 and Threat.STEPS[2] or Threat.Step(distance)
 	local sign = difference >= 0 and '+' or '-'
 	return sign .. Threat.Format(math.abs(difference)), step.r, step.g, step.b, step.size
 end
 
--- When the game hides threat numbers (WoW Forever does, during combat), an addon can't subtract
--- them, but it may hand them to a text unread. So this shows the raw values side by side: your
--- threat, and the threat of whoever holds aggro, e.g. "1.6K / 2.1K"; the gap between them is the
--- differential. The holder is found from the threat status, which is usually still readable.
--- Returns your hidden threat, the holder's (nil when it is you or unknown), and a colour from
--- your threat status: green while safe, orange when you are about to pull, red once you have
--- (for a tank, holding aggro is green), white when even the status is hidden. nil when the
--- numbers aren't hidden.
+-- When the game hides threat numbers, Lua cannot subtract them. Pass the player's own hidden
+-- threat value through to the font string as one number; use readable threat status for its colour.
 function Threat.HiddenValues(mob)
 	local ok, _, _, _, _, mine = pcall(UnitDetailedThreatSituation, 'player', mob)
 	if not ok or not IsSecret(mine) then
 		return nil
 	end
 
-	-- Hidden values are never compared, not even with nil: whether there is one is tracked apart.
 	local found = { mine = mine }
-	for _, unit in ipairs(Threat.GroupUnits()) do
-		if unit ~= 'player' and SafeCall(UnitExists, unit) and not SafeCall(UnitIsUnit, unit, 'player') then
-			local unitStatus = SafeCall(UnitThreatSituation, unit, mob)
-			if type(unitStatus) == 'number' and unitStatus >= 2 then
-				local readOk, _, _, _, _, value = pcall(UnitDetailedThreatSituation, unit, mob)
-				if readOk and (IsSecret(value) or type(value) == 'number') then
-					found.holder, found.hasHolder = value, true
-				end
-				break
-			end
-		end
-	end
 
 	local status = SafeCall(UnitThreatSituation, 'player', mob)
 	if type(status) ~= 'number' then
 		found.r, found.g, found.b = 1, 1, 1
 	elseif status >= 2 then
-		found.hasHolder = false -- it's you
-		if IsTank('player') then
-			found.r, found.g, found.b = status == 3 and 0.41 or 1, status == 3 and 1 or 0.91, 0
-		else
-			found.r, found.g, found.b = 1, 0.01, 0
-		end
+		found.r, found.g, found.b = 1, 0.01, 0
 	elseif status == 1 then
 		found.r, found.g, found.b = 1, 0.34, 0
 	else
@@ -267,24 +252,12 @@ function Threat.SetHiddenText(text, found)
 	local abbreviate = type(AbbreviateNumbers) == 'function' and AbbreviateNumbers or nil
 	if abbreviate then
 		local okMine, shortMine = pcall(abbreviate, found.mine)
-		local okHolder, shortHolder = true, nil
-		if found.hasHolder then
-			okHolder, shortHolder = pcall(abbreviate, found.holder)
-		end
-		if okMine and okHolder then
-			if found.hasHolder then
-				text:SetFormattedText('%s / %s', shortMine, shortHolder)
-			else
-				text:SetFormattedText('%s', shortMine)
-			end
+		if okMine then
+			text:SetFormattedText('%s', shortMine)
 			return
 		end
 	end
-	if found.hasHolder then
-		text:SetFormattedText('%.0f / %.0f', found.mine, found.holder)
-	else
-		text:SetFormattedText('%.0f', found.mine)
-	end
+	text:SetFormattedText('%.0f', found.mine)
 end
 
 --------------------------------------------------------------------------------
@@ -336,11 +309,28 @@ function Threat.UpdatePlate(unit)
 	end
 
 	local show, r, g, b, size
+	local hidden
 	if Threat.IsEnabled() and plateCount <= Threat.MAX_PLATES and SafeCall(UnitCanAttack, 'player', unit)
 		and not SafeCall(UnitIsPlayer, unit) and not SafeCall(UnitIsDead, unit) and SafeCall(UnitAffectingCombat, unit) then
 		show, r, g, b, size = Threat.Differential(unit)
+		if not show then
+			hidden = Threat.HiddenValues(unit)
+		end
 	end
 
+	if hidden then
+		local text = TextFor(plate)
+		if text then
+			local font = text:GetFont()
+			if font then
+				text:SetFont(font, 11, 'OUTLINE')
+			end
+			Threat.SetHiddenText(text, hidden)
+			text:SetTextColor(hidden.r, hidden.g, hidden.b)
+			text:Show()
+		end
+		return
+	end
 	if not show then
 		HideText(plate)
 		return

@@ -1,4 +1,13 @@
+## v1.0.71 (alpha)
+- Show your threat as one plain number while soloing without a pet; when hidden threat values prevent calculating a differential, display your own threat with the game's readable threat-status color
+- Defer Extended Target window visibility changes until combat ends so refreshes do not call protected `Show()` or `Hide()` functions during combat
+- Keep secure target rows visible with `UNKNOWN` status when API data is unavailable; show each scanned nameplate with an explicit aggro state instead of filtering non-aggro units into transparent clickable rows
+- Stop Extended Target scans and diagnostic collection when the feature is disabled, and block lock changes during combat lockdown
+- Document that stable combat click targeting prevents live row reordering by caster/ranged role or distance
+- Please test the Extended Target window in and out of combat with Moose
+
 ## v1.0.70 (alpha)
+- Show your threat as one plain number while soloing without a pet
 - Defer Extended Target window visibility changes until combat ends so refreshes do not call protected `Show()` or `Hide()` functions during combat
 - Please test the Extended Target window in and out of combat with Moose
 
