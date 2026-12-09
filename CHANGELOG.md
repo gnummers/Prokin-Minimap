@@ -1,3 +1,7 @@
+## v1.0.67 (alpha)
+- Include the addon's existing `Bindings.xml` in the release package so WoW can load Prokin's Mark Pack, Mark Mob, and Clear Marks key bindings
+- Carry forward the Extended Target secure click-to-target alpha; combat targeting still needs Moose's in-game validation
+
 ## v1.0.66 (alpha)
 - Use fixed secure buttons for nameplate slots so players can click visible Extended Target rows to target mobs in combat; row bindings and layout are prepared outside combat
 - Fix secret-value scroll handling and avoid calling `TargetUnit()` from addon Lua
