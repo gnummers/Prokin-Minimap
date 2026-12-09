@@ -1,3 +1,6 @@
+## v1.0.74-alpha
+- Re-uploaded the alpha under a new addon version after CurseForge rejected a duplicate v1.0.73 file; compatibility is selected for TBC Anniversary 2.5.5 and WoW: Forever 1.60.1
+
 ## v1.0.73-alpha
 - Check enemy target membership with Forever's `UnitIsPlayerControlledOrGroupMember` API, retaining `UnitIsUnit` comparisons only as a fallback
 - Remove the default target action so only hostile nameplate clicks target; friendly and neutral rows no longer fall through to a target action
