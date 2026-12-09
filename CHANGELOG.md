@@ -1,3 +1,9 @@
+## v1.0.68 (alpha)
+- Configure Extended Target rows with the hostile-unit secure click attributes used by the Forever target-stack reference
+- Log synthetic row setup and post-click results (including whether the unit became the current target) to the default-on SavedVariables debug text log; no character or NPC names are recorded
+- Include `Bindings.xml` in the release package to prevent the missing bindings warning
+- Combat target switching remains unverified in-game; please test this alpha with Moose and share the SavedVariables log if clicks still fail
+
 ## v1.0.67 (alpha)
 - Include the addon's existing `Bindings.xml` in the release package so WoW can load Prokin's Mark Pack, Mark Mob, and Clear Marks key bindings
 - Carry forward the Extended Target secure click-to-target alpha; combat targeting still needs Moose's in-game validation

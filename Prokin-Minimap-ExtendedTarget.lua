@@ -14,6 +14,7 @@ local CARD_WIDTH = 112
 local MAX_ROWS = 40
 local DEBUG_SAMPLE_INTERVAL = 1
 local MAX_DEBUG_LINES = 9000
+local MAX_DEBUG_CLICK_LINES = 500
 local tracked = {}
 local rows = {}
 local observedCasters = {}
@@ -93,7 +94,9 @@ local function DebugData()
 	if type(ProkinMinimapExtendedTargetDebug) ~= 'table' then ProkinMinimapExtendedTargetDebug = {} end
 	local data = ProkinMinimapExtendedTargetDebug
 	if type(data.samples) ~= 'table' then data.samples = {} end
+	if type(data.clickLog) ~= 'table' then data.clickLog = {} end
 	if type(data.lineCount) ~= 'number' then data.lineCount = 0 end
+	if type(data.clickLineCount) ~= 'number' then data.clickLineCount = #data.clickLog end
 	return data
 end
 
@@ -156,9 +159,10 @@ local function AppendDebugSample(records)
 	lastDebugSample = now
 
 	local data = DebugData()
-	data.schema = 1
-	data.description = 'API access states and display ordering only; no unit names, GUIDs, health values, spell names, or victim identities.'
+	data.schema = 2
+	data.description = 'API states and click diagnostics use synthetic nameplate tokens only; no unit names, GUIDs, health values, spell names, or victim identities.'
 	data.columns = 'timestamp,interface,context,token,exists,attackable,alive,victim_exists,group_match,aggro,included,role,order,health,health_max,cast,interruptibility,distance'
+	data.clickColumns = 'timestamp,event,token,button,combat,unit_exists,target_matches,unit_attribute,type1,harm_button,type_harm,unit_harm'
 
 	local timestamp = string.format('uptime=%.1f', now)
 	if type(date) == 'function' then
@@ -194,31 +198,72 @@ local function AppendDebugSample(records)
 	data.interfaceVersion = INTERFACE_VERSION
 end
 
+local function AppendClickDebug(row, button)
+	local db = Database()
+	if db.debugEnabled == false then return end
+	local unit = row.secureUnitToken
+	local exists, existsState = Read(UnitExists, unit)
+	local targetMatch, targetState = Read(UnitIsUnit, unit, 'target')
+	local combat, combatState = Read(InCombatLockdown)
+	local function AttributeStatus(name, expected)
+		local value, state = Read(row.GetAttribute, row, name)
+		if state ~= 'readable' then return state end
+		return value == expected and 'ok' or 'mismatch'
+	end
+	local timestamp = string.format('uptime=%.1f', GetTime())
+	if type(date) == 'function' then
+		local ok, value = pcall(date, '!%Y-%m-%dT%H:%M:%SZ')
+		if ok and type(value) == 'string' then timestamp = value end
+	end
+	local safeButton = button == 'LeftButton' and 'left' or (button == 'RightButton' and 'right' or 'other')
+	local event = button == 'setup' and 'setup' or 'post_click'
+	local line = table.concat({ timestamp, event, unit or 'unknown', safeButton, BooleanStatus(combat, combatState),
+		BooleanStatus(exists, existsState), button == 'setup' and 'not_checked' or BooleanStatus(targetMatch, targetState),
+		AttributeStatus('unit', unit), AttributeStatus('*type1', 'target'), AttributeStatus('*harmbutton1', 'harm'),
+		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit) }, ',')
+	local data = DebugData()
+	data.clickLog[#data.clickLog + 1] = line
+	while #data.clickLog > MAX_DEBUG_CLICK_LINES do table.remove(data.clickLog, 1) end
+	data.clickLineCount = #data.clickLog
+	data.clickUpdatedAt = timestamp
+end
+
 local function CreateRow(index)
 	local unit = 'nameplate' .. index
-	local row = CreateFrame('Button', nil, rowContainer, 'SecureUnitButtonTemplate,BackdropTemplate')
+	local row = CreateFrame('Button', nil, rowContainer, 'SecureUnitButtonTemplate')
+	row.secureUnitToken = unit
 	row:SetAttribute('unit', unit)
+	row:SetAttribute('*type1', 'target')
 	row:SetAttribute('type1', 'target')
+	row:SetAttribute('*harmbutton1', 'harm')
+	row:SetAttribute('type-harm', 'target')
+	row:SetAttribute('unit-harm', unit)
 	row:RegisterForClicks('LeftButtonUp')
 	if RegisterUnitWatch then RegisterUnitWatch(row) end
+	row:SetFrameStrata('DIALOG')
+	row:SetFrameLevel(rowContainer:GetFrameLevel() + index)
 	row:SetHeight(ROW_HEIGHT)
-	row:SetBackdrop({ bgFile = 'Interface/Tooltips/UI-Tooltip-Background', edgeFile = 'Interface/Tooltips/UI-Tooltip-Border', tile = true, tileSize = 16, edgeSize = 10, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
-	row:SetBackdropColor(0.05, 0.05, 0.05, 0.92)
-	row.name = row:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
+	row.visual = CreateFrame('Frame', nil, row, 'BackdropTemplate')
+	row.visual:SetAllPoints(row)
+	row.visual:SetBackdrop({ bgFile = 'Interface/Tooltips/UI-Tooltip-Background', edgeFile = 'Interface/Tooltips/UI-Tooltip-Border', tile = true, tileSize = 16, edgeSize = 10, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
+	row.visual:SetBackdropColor(0.05, 0.05, 0.05, 0.92)
+	row.name = row.visual:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
 	row.name:SetPoint('TOPLEFT', 7, -4); row.name:SetPoint('TOPRIGHT', -7, -4); row.name:SetJustifyH('LEFT')
-	row.health = CreateFrame('StatusBar', nil, row)
+	row.health = CreateFrame('StatusBar', nil, row.visual)
 	row.health:SetPoint('TOPLEFT', 7, -20); row.health:SetPoint('TOPRIGHT', -7, -20); row.health:SetHeight(7)
 	row.health:SetStatusBarTexture('Interface/TargetingFrame/UI-StatusBar')
 	row.health:SetStatusBarColor(0.15, 0.78, 0.18)
 	row.health:SetMinMaxValues(0, 100)
-	row.cast = CreateFrame('StatusBar', nil, row)
+	row.cast = CreateFrame('StatusBar', nil, row.visual)
 	row.cast:SetPoint('TOPLEFT', row.health, 'BOTTOMLEFT', 0, -3); row.cast:SetPoint('TOPRIGHT', row.health, 'BOTTOMRIGHT', 0, -3); row.cast:SetHeight(6)
 	row.cast:SetStatusBarTexture('Interface/TargetingFrame/UI-StatusBar'); row.cast:SetMinMaxValues(0, 100)
-	row.cast.name = row:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall')
+	row.cast.name = row.visual:CreateFontString(nil, 'OVERLAY', 'GameFontDisableSmall')
 	row.cast.name:SetPoint('LEFT', row.cast, 'LEFT', 2, 0); row.cast.name:SetPoint('RIGHT', row.cast, 'RIGHT', -2, 0); row.cast.name:SetJustifyH('LEFT')
 	row:SetScript('OnEnter', function(self) if self.unit then GameTooltip:SetOwner(self, 'ANCHOR_RIGHT'); GameTooltip:SetUnit(self.unit); GameTooltip:Show() end end)
 	row:SetScript('OnLeave', GameTooltip_Hide)
+	row:SetScript('PostClick', function(self, button) AppendClickDebug(self, button) end)
 	row.unit = unit
+	AppendClickDebug(row, 'setup')
 	rows[index] = row
 	return row
 end
@@ -446,14 +491,17 @@ end
 function ExtendedTarget.GetDebugStatus()
 	local db = Database()
 	local data = DebugData()
-	return db.debugEnabled ~= false, data.lineCount, data.updatedAt
+	return db.debugEnabled ~= false, data.lineCount + (data.clickLineCount or 0), data.clickUpdatedAt or data.updatedAt
 end
 
 function ExtendedTarget.ClearDebugLog()
 	local data = DebugData()
 	data.samples = {}
+	data.clickLog = {}
 	data.lineCount = 0
+	data.clickLineCount = 0
 	data.updatedAt = nil
+	data.clickUpdatedAt = nil
 	lastDebugSample = 0
 	return true
 end
