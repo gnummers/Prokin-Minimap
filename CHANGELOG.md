@@ -1,3 +1,9 @@
+## Unreleased
+- Show one signed threat difference against the current aggro holder (or the strongest challenger while you tank); colour indicates who has aggro and shifts toward orange as the player approaches a pull
+- Add an experimental WoW Forever Extended Target window with resize, orientation and lock controls
+- Note its limited, unverified aggro and combat data coverage
+- Save a bounded, default-on, secret-safe Extended Target diagnostic text log in SavedVariables; `/pkm xtarget debug off` opts out
+
 ## v1.0.64
 - The threat number now sits to the right of the nameplate's health bar, centred on it, instead of above its right end
 - When WoW Forever hides threat numbers in combat, nameplates now show raw threat values instead of a percentage: your threat and the threat of whoever holds aggro, like "1.6K / 2.1K", where the gap is the differential. The game lets addons show hidden values but not subtract them, so the single differential number appears whenever the values are readable. Once you hold aggro yourself, only your own threat shows. Colours stay as before: green while safe, orange when about to pull, red once you have

@@ -3012,6 +3012,13 @@ local function SyncOptionsWindow()
 	optionsFrame.shareLocation:SetChecked(friendSettings and friendSettings.share)
 	optionsFrame.shareLocation:SetEnabled(friendMap ~= nil and not friendMap.OpenMapLoaded())
 	optionsFrame.showThreatDifferential:SetChecked(db.showThreatDifferential ~= false)
+	local extendedTarget = _G.ProkinMinimapExtendedTarget
+	optionsFrame.extendedTargetEnabled:SetChecked(db.extendedTarget and db.extendedTarget.enabled ~= false)
+	optionsFrame.extendedTargetEnabled:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
+	optionsFrame.extendedTargetOrientation:SetText(db.extendedTarget and db.extendedTarget.orientation == 'HORIZONTAL' and 'Orientation: Horizontal' or 'Orientation: Vertical')
+	optionsFrame.extendedTargetOrientation:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
+	optionsFrame.extendedTargetLock:SetText(db.extendedTarget and db.extendedTarget.locked and 'Unlock Extended Target' or 'Lock Extended Target')
+	optionsFrame.extendedTargetLock:SetEnabled(extendedTarget ~= nil and extendedTarget.IsAvailable())
 	local marker = _G.ProkinMinimapMarker
 	optionsFrame.smartMarking:SetChecked(marker and marker.GetSettings().enabled)
 	optionsFrame.smartMarking:SetEnabled(marker ~= nil)
@@ -3400,7 +3407,7 @@ local function EnsureOptionsWindow()
 		SetFriendMapOption('share', self:GetChecked() and true or false)
 	end)
 
-	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show a number to the right of each enemy nameplate in combat (Plater or Blizzard nameplates). While you tank: how much more threat the next player needs before they pull aggro off you. Otherwise: how much more threat you can build before you pull aggro, or PULL; a ! means stepping into melee would pull it. Green, yellow, orange and red as the pull gets closer. Shows who has aggro when it is not a tank. Mobs whose threat the game hides show nothing. Based on Zyin\'s Threat to Aggro on Nameplates WeakAura.')
+	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show one signed threat difference beside each enemy nameplate in combat (Plater or Blizzard nameplates): your threat compared with the current aggro holder, or the strongest challenger when you hold aggro. Red means you have aggro; otherwise the colour shifts from green toward orange as you approach pulling aggro. Mobs whose threat the game hides show nothing.')
 	frame.showThreatDifferential:SetPoint('TOPLEFT', frame.shareLocation, 'BOTTOMLEFT', 0, -8)
 	frame.showThreatDifferential:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)
@@ -3412,7 +3419,32 @@ local function EnsureOptionsWindow()
 		end
 	end)
 
-	frame.smartMarking:SetPoint('TOPLEFT', frame.showThreatDifferential, 'BOTTOMLEFT', 0, -8)
+	frame.extendedTargetEnabled = CreateOptionsCheckbox(frame, 'Extended Target Window', 'Show hostile nameplate targets that the addon can verify are targeting you or your party/raid. Some combat values can be hidden by WoW: Forever.')
+	frame.extendedTargetEnabled:SetPoint('TOPLEFT', frame.showThreatDifferential, 'BOTTOMLEFT', 0, -8)
+	frame.extendedTargetEnabled:SetScript('OnClick', function(self)
+		local module = _G.ProkinMinimapExtendedTarget
+		if module then module.SetEnabled(self:GetChecked() and true or false) end
+	end)
+	frame.extendedTargetOrientation = CreateFrame('Button', nil, frame, 'UIPanelButtonTemplate')
+	frame.extendedTargetOrientation:SetSize(180, 22)
+	frame.extendedTargetOrientation:SetPoint('TOPLEFT', frame.extendedTargetEnabled, 'BOTTOMLEFT', 28, -2)
+	frame.extendedTargetOrientation:SetScript('OnClick', function()
+		local module = _G.ProkinMinimapExtendedTarget
+		local db = GetDatabase().extendedTarget or {}
+		if module then module.SetOrientation(db.orientation == 'HORIZONTAL' and 'VERTICAL' or 'HORIZONTAL') end
+		SyncOptionsWindow()
+	end)
+	frame.extendedTargetLock = CreateFrame('Button', nil, frame, 'UIPanelButtonTemplate')
+	frame.extendedTargetLock:SetSize(180, 22)
+	frame.extendedTargetLock:SetPoint('LEFT', frame.extendedTargetOrientation, 'RIGHT', 8, 0)
+	frame.extendedTargetLock:SetScript('OnClick', function()
+		local module = _G.ProkinMinimapExtendedTarget
+		local db = GetDatabase().extendedTarget or {}
+		if module then module.SetLocked(not db.locked) end
+		SyncOptionsWindow()
+	end)
+
+	frame.smartMarking:SetPoint('TOPLEFT', frame.extendedTargetOrientation, 'BOTTOMLEFT', -28, -8)
 	frame.smartMarking:SetScript('OnClick', function(self)
 		local marker = _G.ProkinMinimapMarker
 		if marker then
@@ -3512,7 +3544,7 @@ OpenOptionsWindow = function()
 end
 
 local function ShowHelp()
-	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat, /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
+	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat, /pkm xtarget [toggle|vertical|horizontal|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
 end
 
 local function HandleSlashCommand(message)
@@ -3557,6 +3589,44 @@ local function HandleSlashCommand(message)
 		local threat = _G.ProkinMinimapThreat
 		if threat then
 			threat.Diagnose(Print)
+		end
+		return
+	end
+
+	if command == 'xtarget' then
+		local extendedTarget = _G.ProkinMinimapExtendedTarget
+		local action = string.lower(remainder or '')
+		if not extendedTarget then
+			Print('Extended Target module is unavailable on this client.')
+		elseif not extendedTarget.IsAvailable() then
+			Print('Extended Target is available only on WoW: Forever.')
+		elseif action == '' or action == 'toggle' then
+			extendedTarget.Toggle()
+		elseif action == 'vertical' then
+			extendedTarget.SetOrientation('VERTICAL')
+		elseif action == 'horizontal' then
+			extendedTarget.SetOrientation('HORIZONTAL')
+		elseif action == 'lock' or action == 'unlock' then
+			extendedTarget.SetLocked(action == 'lock')
+		elseif action == 'reset' then
+			extendedTarget.Reset()
+		elseif action == 'debug' or action:match('^debug%s+') then
+			local debugAction = action:match('^debug%s*(%S*)$') or ''
+			if debugAction == 'on' then
+				extendedTarget.SetDebugEnabled(true)
+				Print('Extended Target diagnostics enabled (default).')
+			elseif debugAction == 'off' then
+				extendedTarget.SetDebugEnabled(false)
+				Print('Extended Target diagnostics disabled; existing local log preserved.')
+			elseif debugAction == 'clear' then
+				extendedTarget.ClearDebugLog()
+				Print('Extended Target diagnostic history cleared.')
+			else
+				local enabled, lineCount, updatedAt = extendedTarget.GetDebugStatus()
+				Print(string.format('Extended Target diagnostics %s; %d text lines%s. Saved in WTF/.../SavedVariables/Prokin-Minimap.lua as ProkinMinimapExtendedTargetDebug. Use /reload or log out to write the latest data.', enabled and 'ON' or 'OFF', lineCount, updatedAt and ('; last sample ' .. updatedAt) or ''))
+			end
+		else
+			Print('Usage: /pkm xtarget [toggle|vertical|horizontal|lock|unlock|reset|debug [on|off|status|clear]]')
 		end
 		return
 	end

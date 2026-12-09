@@ -1,15 +1,9 @@
 -- Threat differential on nameplates (Plater, or Blizzard's own nameplates without it).
 --
--- Each enemy nameplate in combat gets a number above the right end of its health bar:
---   You are tanking:   how much more threat the next-highest group member must build before they
---                      pull aggro off you, e.g. "+4.2k". Their pull point is read from their own
---                      scaled threat, so it already allows for 110% in melee and 130% at range.
---   You are not:       how much more threat you can build before you pull aggro, e.g. "-850", or a
---                      red "PULL" once you are past it. A "!" means stepping from range into melee
---                      would pull it (aggro moves at 110% in melee, but 130% at range).
--- Colours and size follow how close the next pull is, in threat: green from 4,000 up, yellow
--- under 4,000, orange under 1,000, red once it has happened, larger as it gets closer. When the
--- mob is on a group member who is not a tank, their class-coloured name is shown beside it.
+-- Each enemy nameplate in combat gets one signed threat gap: your threat minus the threat of the
+-- current aggro holder. When you hold aggro, it compares you with the highest-threat challenger.
+-- Red means you hold aggro; while another unit holds aggro, the colour shifts from green toward
+-- red as your threat approaches theirs. The value is hidden if the game hides threat numbers.
 --
 -- WoW Forever hides threat numbers from addons for some mobs (see C_Secrets
 -- .ShouldUnitThreatValuesBeSecret). Those plates show nothing rather than a guess.
@@ -180,63 +174,44 @@ function Threat.Differential(mob)
 		return nil
 	end
 
-	local tank, nextNonTank
+	local holder, nextHighest
 	for _, unit in ipairs(Threat.GroupUnits()) do
 		if unit ~= 'player' and not SafeCall(UnitIsUnit, unit, 'player') then
 			local other = Threat.Read(unit, mob)
 			if other then
 				if other.isTanking then
-					tank = other
-				elseif other.scaled > 0 and (not nextNonTank or other.scaled > nextNonTank.scaled) then
-					nextNonTank = other
+					holder = other
+				end
+				if other.scaled > 0 and (not nextHighest or other.scaled > nextHighest.scaled) then
+					nextHighest = other
 				end
 			end
 		end
 	end
 
-	local inMelee = SafeCall(CheckInteractDistance, mob, 3)
-	local distance, suffix
+	local difference, distance
 	if me.isTanking then
-		-- How much the closest challenger still needs before pulling it off you. With no one else
-		-- on the threat table (soloing, or at the start of a pull), it is what a newcomer in melee
-		-- range would need: 110% of your threat.
-		if nextNonTank then
-			distance = PullPoint(nextNonTank) - nextNonTank.value
-		else
-			distance = me.value * Threat.MELEE_PULL
-		end
+		-- The player holds aggro, so compare with the strongest challenger (or zero if alone).
+		difference = me.value - (nextHighest and nextHighest.value or 0)
+		distance = difference
 		local step = Threat.Step(distance)
-		return '+' .. Threat.Format(math.max(distance, 0)), step.r, step.g, step.b, step.size
+		return '+' .. Threat.Format(math.max(difference, 0)), 1, 0.01, 0, step.size
 	end
 
-	-- Your own scaled percentage is already measured against whoever holds aggro, so the tank's
-	-- numbers are only needed when it reads 0 at the very start of a pull. That matters when the
-	-- game hides the tank's threat, such as a warlock's or hunter's pet in some cases.
+	if not holder then
+		return nil
+	end
+	difference = me.value - holder.value
+	-- Keep the danger gradient green at a wide gap and move through yellow/orange toward red.
+	local inMelee = SafeCall(CheckInteractDistance, mob, 3)
 	if inMelee == nil then
 		inMelee = not (me.scaled > 0 and me.raw / me.scaled > Threat.RANGED_RATIO)
 	end
-	local pullAt = PullPoint(me, tank, inMelee)
-	if not pullAt then
-		return nil
-	end
-	distance = pullAt - me.value
-
-	-- At range, aggro moves at 130%; stepping into melee drops that to 110%.
-	if not inMelee and distance > 0 and pullAt * (Threat.MELEE_PULL / Threat.RANGED_PULL) < me.value then
-		suffix = Threat.WARNING
-	end
-
-	-- Whose it is, when that is a group member who isn't a tank (a pet holding aggro is normal).
-	if tank and not IsTank(tank.unit) and not tank.unit:find('pet', 1, true) and IsInGroup() then
-		local name = ColoredName(tank.unit)
-		if name then
-			suffix = (suffix or '') .. ' ' .. name
-		end
-	end
-
-	local step = Threat.Step(distance)
-	local text = distance <= 0 and 'PULL' or ('-' .. Threat.Format(distance))
-	return text .. (suffix or ''), step.r, step.g, step.b, step.size
+	local pullAt = PullPoint(me, holder, inMelee)
+	distance = pullAt and math.max(0, pullAt - me.value) or math.max(0, -difference)
+	local step = distance <= 0 and Threat.STEPS[2] or Threat.Step(distance)
+	local sign = difference >= 0 and '+' or '-'
+	return sign .. Threat.Format(math.abs(difference)), step.r, step.g, step.b, step.size
 end
 
 -- When the game hides threat numbers (WoW Forever does, during combat), an addon can't subtract
@@ -360,29 +335,12 @@ function Threat.UpdatePlate(unit)
 		return
 	end
 
-	local show, r, g, b, size, hidden
+	local show, r, g, b, size
 	if Threat.IsEnabled() and plateCount <= Threat.MAX_PLATES and SafeCall(UnitCanAttack, 'player', unit)
 		and not SafeCall(UnitIsPlayer, unit) and not SafeCall(UnitIsDead, unit) and SafeCall(UnitAffectingCombat, unit) then
 		show, r, g, b, size = Threat.Differential(unit)
-		if not show then
-			hidden = Threat.HiddenValues(unit)
-		end
 	end
 
-	if hidden then
-		-- The raw values, passed to the text without being read.
-		local text = TextFor(plate)
-		if text then
-			local font = text:GetFont()
-			if font then
-				text:SetFont(font, 11, 'OUTLINE')
-			end
-			Threat.SetHiddenText(text, hidden)
-			text:SetTextColor(hidden.r, hidden.g, hidden.b)
-			text:Show()
-		end
-		return
-	end
 	if not show then
 		HideText(plate)
 		return
