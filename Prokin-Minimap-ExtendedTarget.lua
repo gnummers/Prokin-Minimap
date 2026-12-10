@@ -23,6 +23,7 @@ local observedCasters = {}
 local elapsedSinceScan = 0
 local lastDebugSample = 0
 local scrollOffset = 0
+local targetChangeCount = 0
 local frame
 local viewportFrame
 local rowContainer
@@ -106,15 +107,15 @@ local function DebugData()
 	local data = ProkinMinimapExtendedTargetDebug
 	if type(data.samples) ~= 'table' then data.samples = {} end
 	if type(data.clickLog) ~= 'table' then data.clickLog = {} end
-	if data.clickSchema ~= 2 then
+	if data.clickSchema ~= 3 then
 		if #data.clickLog > 0 then
 			data.previousClickLog = data.clickLog
 			data.previousClickColumns = data.clickColumns or 'legacy click log schema'
 		end
 		data.clickLog = {}
 		data.clickLineCount = 0
-		data.clickSchema = 2
-		data.clickColumns = 'timestamp,event,token,button,combat,unit_exists,target_matches,unit_attribute,type1,harm_button,type_harm,unit_harm,use_on_key_down'
+		data.clickSchema = 3
+		data.clickColumns = 'timestamp,event,token,button,combat,unit_exists,target_matches,target_changed_since_press,target_change_count,unit_attribute,type1,harm_button,type_harm,unit_harm,use_on_key_down,click_sequence'
 	end
 	if type(data.lineCount) ~= 'number' then data.lineCount = 0 end
 	if type(data.clickLineCount) ~= 'number' then data.clickLineCount = #data.clickLog end
@@ -254,14 +255,42 @@ local function AppendClickDebug(row, button)
 	end
 	local safeButton = button == 'LeftButton' and 'left' or (button == 'RightButton' and 'right' or 'other')
 	local event = button == 'setup' and 'setup' or 'post_click'
+	local targetChanged = 'not_checked'
+	if event == 'post_click' and type(row.targetChangeCountAtPress) == 'number' then
+		targetChanged = targetChangeCount > row.targetChangeCountAtPress and 'yes' or 'no'
+	end
 	local line = table.concat({ timestamp, event, unit or 'unknown', safeButton, BooleanStatus(combat, combatState),
 		BooleanStatus(exists, existsState), button == 'setup' and 'not_checked' or BooleanStatus(targetMatch, targetState),
+		targetChanged, tostring(targetChangeCount),
 		AttributeStatus('unit', unit), AttributeStatus('*type1', nil), AttributeStatus('*harmbutton1', 'harm'),
-		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit), AttributeStatus('useOnKeyDown', false) }, ',')
+		AttributeStatus('type-harm', 'target'), AttributeStatus('unit-harm', unit), AttributeStatus('useOnKeyDown', false),
+		tostring(row.clickSequence or 0) }, ',')
 	local data = DebugData()
 	data.clickButtonTemplate = 'SecureActionButtonTemplate'
-	data.clickNote = 'post_click records whether the clicked nameplate token became target; SecureActionButtonTemplate is explicitly configured to execute on LeftButtonUp regardless of ActionButtonUseKeyDown.'
+	data.clickNote = 'target_changed_since_press records whether PLAYER_TARGET_CHANGED fired between the row mouse-down and PostClick. target_matches may be secret or unreadable; target_change_count is session-local. SecureActionButtonTemplate executes on LeftButtonUp regardless of ActionButtonUseKeyDown.'
 	data.clickLog[#data.clickLog + 1] = line
+	while #data.clickLog > MAX_DEBUG_CLICK_LINES do table.remove(data.clickLog, 1) end
+	data.clickLineCount = #data.clickLog
+	data.clickUpdatedAt = timestamp
+end
+
+local function AppendDelayedTargetChangeDebug(row, targetCountAtPress, clickSequence)
+	local db = Database()
+	if db.enabled == false or db.debugEnabled == false then return end
+	local unit = row.secureUnitToken
+	local targetMatch, targetState = Read(UnitIsUnit, unit, 'target')
+	local combat, combatState = Read(InCombatLockdown)
+	local changed = targetChangeCount > targetCountAtPress and 'yes' or 'no'
+	local timestamp = string.format('uptime=%.1f', GetTime())
+	if type(date) == 'function' then
+		local ok, value = pcall(date, '!%Y-%m-%dT%H:%M:%SZ')
+		if ok and type(value) == 'string' then timestamp = value end
+	end
+	local data = DebugData()
+	data.clickLog[#data.clickLog + 1] = table.concat({ timestamp, 'target_check', unit or 'unknown', 'left',
+		BooleanStatus(combat, combatState), 'not_checked', BooleanStatus(targetMatch, targetState), changed,
+		tostring(targetChangeCount), 'not_checked', 'not_checked', 'not_checked', 'not_checked',
+		'not_checked', 'not_checked', tostring(clickSequence) }, ',')
 	while #data.clickLog > MAX_DEBUG_CLICK_LINES do table.remove(data.clickLog, 1) end
 	data.clickLineCount = #data.clickLog
 	data.clickUpdatedAt = timestamp
@@ -315,7 +344,22 @@ local function CreateRow(index)
 	row.name:SetPoint('TOPRIGHT', row.visual, 'TOPRIGHT', -48, -4)
 	row:SetScript('OnEnter', function(self) if self.unit then GameTooltip:SetOwner(self, 'ANCHOR_RIGHT'); GameTooltip:SetUnit(self.unit); GameTooltip:Show() end end)
 	row:SetScript('OnLeave', GameTooltip_Hide)
-	row:SetScript('PostClick', function(self, button) AppendClickDebug(self, button) end)
+	row:SetScript('OnMouseDown', function(self, button)
+		if button == 'LeftButton' then
+			self.targetChangeCountAtPress = targetChangeCount
+			self.clickSequence = (self.clickSequence or 0) + 1
+		end
+	end)
+	row:SetScript('PostClick', function(self, button)
+		AppendClickDebug(self, button)
+		if button == 'LeftButton' and type(self.targetChangeCountAtPress) == 'number' then
+			local targetCountAtPress = self.targetChangeCountAtPress
+			local clickSequence = self.clickSequence
+			C_Timer.After(0.1, function()
+				AppendDelayedTargetChangeDebug(self, targetCountAtPress, clickSequence)
+			end)
+		end
+	end)
 	row.unit = unit
 	AppendClickDebug(row, 'setup')
 	rows[index] = row
@@ -797,8 +841,9 @@ if IS_FOREVER then
 		Refresh()
 	end)
 	local events = CreateFrame('Frame')
-	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_TARGET', 'UNIT_HEALTH', 'UNIT_MAXHEALTH', 'UNIT_SPELLCAST_START', 'UNIT_SPELLCAST_STOP', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_INTERRUPTED', 'GROUP_ROSTER_UPDATE', 'PLAYER_ENTERING_WORLD', 'PLAYER_REGEN_ENABLED' }) do events:RegisterEvent(event) end
+	for _, event in ipairs({ 'NAME_PLATE_UNIT_ADDED', 'NAME_PLATE_UNIT_REMOVED', 'UNIT_TARGET', 'UNIT_HEALTH', 'UNIT_MAXHEALTH', 'UNIT_SPELLCAST_START', 'UNIT_SPELLCAST_STOP', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_INTERRUPTED', 'GROUP_ROSTER_UPDATE', 'PLAYER_ENTERING_WORLD', 'PLAYER_TARGET_CHANGED', 'PLAYER_REGEN_ENABLED' }) do events:RegisterEvent(event) end
 	events:SetScript('OnEvent', function(_, event, unit)
+		if event == 'PLAYER_TARGET_CHANGED' then targetChangeCount = targetChangeCount + 1 end
 		if event == 'NAME_PLATE_UNIT_REMOVED' or event == 'NAME_PLATE_UNIT_ADDED' then
 			if type(unit) == 'string' then observedCasters[unit] = nil end
 		end
