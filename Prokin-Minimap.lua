@@ -3411,7 +3411,7 @@ local function EnsureOptionsWindow()
 		SetFriendMapOption('share', self:GetChecked() and true or false)
 	end)
 
-	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show your threat beside each enemy nameplate in combat (Plater or Blizzard nameplates). When truly solo without a pet, show your threat as one plain number; otherwise show the signed difference from the current aggro holder, or the strongest challenger when you hold aggro. Red means you have aggro; otherwise the colour shifts from green toward orange as you approach pulling aggro. When hidden values prevent calculating a difference, show your own threat value.')
+	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show your signed threat difference from the current aggro holder for each mob, or from the strongest challenger when you hold aggro. When truly solo without a pet, show your own threat as one plain number. Red means you have aggro; otherwise colour follows how close you are to pulling. When the game hides values needed for a difference, show your raw threat with a ~ prefix.')
 	frame.showThreatDifferential:SetPoint('TOPLEFT', frame.shareLocation, 'BOTTOMLEFT', 0, -8)
 	frame.showThreatDifferential:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)

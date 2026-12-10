@@ -1,4 +1,10 @@
+## v1.0.75-alpha
+- Add click-sequence diagnostics that record immediate and delayed `PLAYER_TARGET_CHANGED` events for Extended Target row clicks
+- Restore per-mob threat differences and label raw-only output when Forever hides values needed for a differential
+- Select CurseForge game versions 2.5.5 and 1.60.1 for this alpha
+
 ## v1.0.74-alpha
+- Restore direct per-mob threat differences, treat missing player threat rows as zero when the holder is readable, mark raw-only hidden-value fallback with `~`, and report that fallback in `/pkm threat`
 - Re-uploaded the alpha under a new addon version after CurseForge rejected a duplicate v1.0.73 file; compatibility is selected for TBC Anniversary 2.5.5 and WoW: Forever 1.60.1
 
 ## v1.0.73-alpha

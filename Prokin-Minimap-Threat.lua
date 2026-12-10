@@ -1,23 +1,23 @@
 -- Threat differential on nameplates (Plater, or Blizzard's own nameplates without it).
 --
--- Each enemy nameplate in combat gets one signed threat gap: your threat minus the threat of the
--- current aggro holder. When you hold aggro, it compares you with the highest-threat challenger.
+-- Each enemy nameplate in combat gets one signed difference between your threat and the actual
+-- aggro holder's threat (or the strongest challenger when you hold aggro). Every calculation uses
+-- that plate's mob token. Colour follows the separate distance to the aggro-change threshold.
 -- Red means you hold aggro; while another unit holds aggro, the colour shifts from green toward
 -- orange as your threat approaches theirs. If the holder's value is secret, your scaled threat
--- percentage can still give the gap; if your own values are secret too, only your threat is shown.
+-- percentage can still estimate the difference; if your own values are secret too, only your raw
+-- threat is shown, marked with '~' so it cannot be mistaken for the differential.
 --
 -- WoW Forever hides threat numbers from addons for some mobs (see C_Secrets
--- .ShouldUnitThreatValuesBeSecret). Those plates show your own value, since a differential cannot
--- be calculated while values are secret.
+-- .ShouldUnitThreatValuesBeSecret). Those plates show your own value with a '~' prefix, since a
+-- differential cannot be calculated while values are secret.
 --
--- Methods: the pull point from the scaled threat percentage, the tank's lead to the next
--- player's pull point, the melee warning, the colour steps and the nameplate limit follow Zyin's
+-- The scaled percentage, pull thresholds, colour steps and nameplate limit follow Zyin's
 -- "Threat to Aggro on Nameplates" WeakAura (https://wago.io/8UfXpy5hB), written anew here. The
--- 110%/130% fallback, the range test and number format follow ThreatClassic2 (MIT License,
+-- 110%/130% fallback, range test and number format follow ThreatClassic2 (MIT License,
 -- Copyright (c) 2019 Alexander Burt (Es / EsreverWoW) and ThreatClassic2 contributors). The
 -- notices are in README.md's Credits.
 
-local ADDON_NAME = ...
 local Threat = _G.ProkinMinimapThreat or {}
 _G.ProkinMinimapThreat = Threat
 
@@ -39,7 +39,6 @@ Threat.STEPS = {
 	{ below = 10000, r = 0.41, g = 1, b = 0, size = 11 },      -- comfortable
 	{ below = math.huge, r = 0.41, g = 1, b = 0, size = 10 },  -- far away
 }
-Threat.WARNING = ' !'            -- would pull by moving into melee
 
 local function IsSecret(value)
 	if type(issecretvalue) ~= 'function' then
@@ -89,6 +88,14 @@ function Threat.Format(value)
 	return (text:gsub('%.0([km])$', '%1'))
 end
 
+local function FormatDifference(value)
+	if value == 0 then
+		return '0'
+	end
+	local sign = value > 0 and '+' or '-'
+	return sign .. Threat.Format(math.ceil(math.abs(value)))
+end
+
 function Threat.Step(distance)
 	if distance <= 0 then
 		return Threat.STEPS[1] -- reaching the pull point is pulling
@@ -110,6 +117,14 @@ local function ValuesSecret(unit, mob)
 	return false
 end
 
+local function ThreatValueSecret(unit, mob)
+	if ValuesSecret(unit, mob) then
+		return true
+	end
+	local ok, _, _, _, _, value = pcall(UnitDetailedThreatSituation, unit, mob)
+	return ok and IsSecret(value)
+end
+
 -- One unit's place on a mob's threat table, in threat per point of damage, or nil when it is not
 -- on the table or the numbers are hidden.
 function Threat.Read(unit, mob)
@@ -120,7 +135,7 @@ function Threat.Read(unit, mob)
 	if type(value) ~= 'number' or type(status) ~= 'number' then
 		return nil
 	end
-	return { unit = unit, isTanking = isTanking == true, status = status, scaled = scaled or 0, raw = raw or 0, value = value / Threat.VALUE_SCALE }
+	return { unit = unit, isTanking = isTanking == true or status >= 2, status = status, scaled = scaled or 0, raw = raw or 0, value = value / Threat.VALUE_SCALE }
 end
 
 -- The threat at which this unit pulls aggro. The scaled percentage is the share of that point it
@@ -133,10 +148,6 @@ local function PullPoint(entry, tank, inMelee)
 	if tank and tank.value > 0 then
 		return tank.value * (inMelee and Threat.MELEE_PULL or Threat.RANGED_PULL)
 	end
-end
-
-local function IsTank(unit)
-	return (type(GetPartyAssignment) == 'function' and SafeCall(GetPartyAssignment, 'MAINTANK', unit)) or SafeCall(UnitGroupRolesAssigned, unit) == 'TANK'
 end
 
 -- The player, their pet, and everyone in the group with their pets.
@@ -156,24 +167,21 @@ function Threat.GroupUnits()
 	return units
 end
 
-local function ColoredName(unit)
-	local name = SafeCall(UnitName, unit)
-	if type(name) ~= 'string' then
-		return nil
-	end
-	local _, class = SafeCall(UnitClass, unit)
-	local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-	if color and color.colorStr then
-		return '|c' .. color.colorStr .. name .. '|r'
-	end
-	return name
-end
-
 -- What to show for one mob: the text, and its colour as r, g, b, and font size. nil shows nothing.
 function Threat.Differential(mob)
 	local me = Threat.Read('player', mob)
 	if not me then
-		return nil
+		-- The API returns no threat-table row before the player has acted on this mob. Treat that
+		-- readable absence as zero so a visible holder still produces a useful per-mob difference.
+		if ValuesSecret('player', mob) or not SafeCall(UnitExists, mob) then
+			return nil
+		end
+		local ok, isTanking, status, scaled, raw, value = pcall(UnitDetailedThreatSituation, 'player', mob)
+		if not ok or IsSecret(isTanking) or IsSecret(status) or IsSecret(scaled) or IsSecret(raw) or IsSecret(value)
+			or status ~= nil or value ~= nil then
+			return nil
+		end
+		me = { unit = 'player', isTanking = false, status = nil, scaled = 0, raw = 0, value = 0 }
 	end
 	-- With no group and no active pet, there is no other unit to compare against. Show the
 	-- player's actual threat as one plain value instead of a signed differential.
@@ -182,6 +190,7 @@ function Threat.Differential(mob)
 	end
 
 	local holder, nextHighest
+	local hiddenOtherThreat = false
 	for _, unit in ipairs(Threat.GroupUnits()) do
 		if unit ~= 'player' and not SafeCall(UnitIsUnit, unit, 'player') then
 			local other = Threat.Read(unit, mob)
@@ -189,45 +198,65 @@ function Threat.Differential(mob)
 				if other.isTanking then
 					holder = other
 				end
-				if other.scaled > 0 and (not nextHighest or other.scaled > nextHighest.scaled) then
+				if other.value > 0 and (not nextHighest or other.value > nextHighest.value) then
 					nextHighest = other
 				end
+			elseif SafeCall(UnitExists, unit) and ThreatValueSecret(unit, mob) then
+				hiddenOtherThreat = true
 			end
 		end
-	end
-
-	local difference, distance
-	if me.isTanking then
-		-- The player holds aggro, so compare with the strongest challenger (or zero if alone).
-		difference = me.value - (nextHighest and nextHighest.value or 0)
-		distance = difference
-		local step = Threat.Step(distance)
-		return '+' .. Threat.Format(math.max(difference, 0)), 1, 0.01, 0, step.size
 	end
 
 	local inMelee = SafeCall(CheckInteractDistance, mob, 3)
 	if inMelee == nil then
 		inMelee = not (me.scaled > 0 and me.raw / me.scaled > Threat.RANGED_RATIO)
 	end
+	local distance
+	if me.isTanking then
+		-- Show your lead over the strongest challenger; use the pull threshold for colour only.
+		if hiddenOtherThreat then
+			return '~' .. Threat.Format(me.value), 1, 0.01, 0, 11
+		end
+		if not nextHighest then
+			local value = Threat.Format(me.value)
+			return value, 1, 0.01, 0, 11
+		end
+		local difference = me.value - nextHighest.value
+		-- If this challenger's percentage is unavailable, assume ranged for a conservative colour.
+		local pullAt = PullPoint(nextHighest, me, false)
+		distance = pullAt and math.max(0, pullAt - nextHighest.value) or 0
+		local step = Threat.Step(distance)
+		return FormatDifference(difference), 1, 0.01, 0, step.size
+	end
+
 	-- The player's scaled threat percentage is already measured against the aggro holder. Use it
 	-- when a pet is tanking but the game's API hides the pet's own threat value.
 	local pullAt = PullPoint(me, holder, inMelee)
-	if not holder and not (me.scaled > 0 and me.value > 0) then
+	local holderValue
+	if holder then
+		holderValue = holder.value
+	elseif me.scaled > 0 and me.value > 0 and pullAt then
+		-- Recover the holder's threat from the player's scaled pull percentage when its row is
+		-- hidden, accounting for the 110%/130% range threshold.
+		holderValue = pullAt / (inMelee and Threat.MELEE_PULL or Threat.RANGED_PULL)
+	elseif me.value == 0 then
+		-- No holder row means this is only your own zero threat, not a calculable differential.
+		return '~0', 1, 1, 1, 11
+	else
 		return nil
 	end
-	difference = holder and (me.value - holder.value) or (me.value - (pullAt or me.value))
-	-- Keep the danger gradient green at a wide gap and move through yellow/orange toward red.
+	local difference = me.value - holderValue
+	-- Colour uses the remaining pull margin; the displayed number is the direct threat delta.
 	distance = pullAt and math.max(0, pullAt - me.value) or math.max(0, -difference)
 	local step = distance <= 0 and Threat.STEPS[2] or Threat.Step(distance)
-	local sign = difference >= 0 and '+' or '-'
-	return sign .. Threat.Format(math.abs(difference)), step.r, step.g, step.b, step.size
+	return FormatDifference(difference), step.r, step.g, step.b, step.size
 end
 
 -- When the game hides threat numbers, Lua cannot subtract them. Pass the player's own hidden
--- threat value through to the font string as one number; use readable threat status for its colour.
+-- threat value through to the font string as one number marked with '~'.
 function Threat.HiddenValues(mob)
 	local ok, _, _, _, _, mine = pcall(UnitDetailedThreatSituation, 'player', mob)
-	if not ok or not IsSecret(mine) then
+	if not ok or (type(mine) ~= 'number' and not IsSecret(mine)) then
 		return nil
 	end
 
@@ -253,11 +282,11 @@ function Threat.SetHiddenText(text, found)
 	if abbreviate then
 		local okMine, shortMine = pcall(abbreviate, found.mine)
 		if okMine then
-			text:SetFormattedText('%s', shortMine)
+			text:SetFormattedText('~%s', shortMine)
 			return
 		end
 	end
-	text:SetFormattedText('%.0f', found.mine)
+	text:SetFormattedText('~%.0f', found.mine)
 end
 
 --------------------------------------------------------------------------------
@@ -428,7 +457,17 @@ function Threat.Diagnose(print)
 		end
 	end
 	local text = Threat.Differential(mob)
-	print('Shows: ' .. (text or 'nothing'))
+	if text then
+		if text:sub(1, 1) == '~' then
+			print('Shows: ' .. text .. ' (your raw threat only; another unit threat value is hidden).')
+		else
+			print('Shows: ' .. text)
+		end
+	elseif Threat.HiddenValues(mob) then
+		print('Shows: ~ your raw threat only (the game hides the values needed for a differential).')
+	else
+		print('Shows: nothing (no readable threat data for your unit or this mob).')
+	end
 end
 
 if type(CreateFrame) == 'function' then
