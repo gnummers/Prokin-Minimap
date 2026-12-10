@@ -1,3 +1,6 @@
+## v1.0.76-alpha
+- Repackage the current Extended Target click diagnostics and threat meter code for a fresh tester install; no feature changes since v1.0.75-alpha
+
 ## v1.0.75-alpha
 - Add click-sequence diagnostics that record immediate and delayed `PLAYER_TARGET_CHANGED` events for Extended Target row clicks
 - Restore per-mob threat differences and label raw-only output when Forever hides values needed for a differential
