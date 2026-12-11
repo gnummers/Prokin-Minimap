@@ -1,5 +1,9 @@
+## v1.0.77-alpha
+- Display the positive whole-number difference between your threat and the highest-threat other unit on each mob. Keep red/green/yellow/orange aggro and pull-margin colors.
+- Package the threat meter corrections and existing Extended Target click diagnostics for alpha testing
+
 ## v1.0.76-alpha
-- Repackage the current Extended Target click diagnostics and threat meter code for a fresh tester install; no feature changes since v1.0.75-alpha
+- Repackage the current Extended Target click diagnostics and threat meter code for a fresh tester install
 
 ## v1.0.75-alpha
 - Add click-sequence diagnostics that record immediate and delayed `PLAYER_TARGET_CHANGED` events for Extended Target row clicks
