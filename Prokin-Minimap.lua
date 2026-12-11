@@ -3411,7 +3411,7 @@ local function EnsureOptionsWindow()
 		SetFriendMapOption('share', self:GetChecked() and true or false)
 	end)
 
-	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show the positive whole-number threat difference for each mob. When another unit has aggro, compare against that holder; when you have aggro, compare against the highest other readable threat on that mob (zero if no other unit has threat). Red means you have aggro; green through yellow/orange shows how close you are to pulling. If the game hides a value needed for an exact difference, no number is shown.')
+	frame.showThreatDifferential = CreateOptionsCheckbox(frame, 'Threat differential on nameplates', 'Show the positive whole-number threat difference for each mob, compared with the highest-threat other unit on that mob (zero if no other unit has threat). Red means you have aggro; green through yellow/orange shows how close you are to pulling. If the game blocks exact subtraction, show Blizzard’s relative-threat percentage instead of hiding the number.')
 	frame.showThreatDifferential:SetPoint('TOPLEFT', frame.shareLocation, 'BOTTOMLEFT', 0, -8)
 	frame.showThreatDifferential:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)
@@ -3563,7 +3563,7 @@ OpenOptionsWindow = function()
 end
 
 local function ShowHelp()
-	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat, /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
+	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat [debug on|off|status|log|clear], /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
 end
 
 local function HandleSlashCommand(message)
@@ -3607,7 +3607,29 @@ local function HandleSlashCommand(message)
 	if command == 'threat' then
 		local threat = _G.ProkinMinimapThreat
 		if threat then
-			threat.Diagnose(Print)
+			local action = string.lower(remainder or '')
+			if action == 'debug on' then
+				if threat.SetDebugLogging(true) then
+					Print('Threat debug logging enabled. Engage a mob, then use /pkm threat debug log.')
+				else
+					Print('Threat debug logging could not start because addon settings are unavailable.')
+				end
+			elseif action == 'debug off' then
+				threat.SetDebugLogging(false)
+				Print('Threat debug logging disabled; saved entries were kept.')
+			elseif action == 'debug clear' then
+				if type(ProkinMinimapDB) == 'table' then
+					ProkinMinimapDB.threatDebugLog = {}
+				end
+				Print('Threat debug log cleared.')
+			elseif action == 'debug log' then
+				threat.PrintDebugLog(Print)
+			elseif action == 'debug status' then
+				local enabled, count = threat.DebugLoggingStatus()
+				Print(string.format('Threat debug logging is %s; %d entries saved.', enabled and 'on' or 'off', count))
+			else
+				threat.Diagnose(Print)
+			end
 		end
 		return
 	end

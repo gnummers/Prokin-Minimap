@@ -1,3 +1,7 @@
+## v1.0.78-alpha
+- Add opt-in, bounded threat display logging and expand `/pkm threat` diagnostics to identify per-mob hidden values and nameplate display gates.
+- Compare the differential with the highest-threat other unit on each mob, and use Blizzard's relative-threat percentage as a single-value fallback when secret values prevent exact subtraction.
+
 ## v1.0.77-alpha
 - Display the positive whole-number difference between your threat and the highest-threat other unit on each mob. Keep red/green/yellow/orange aggro and pull-margin colors.
 - Package the threat meter corrections and existing Extended Target click diagnostics for alpha testing

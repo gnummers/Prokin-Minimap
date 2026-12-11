@@ -1,13 +1,13 @@
 -- Threat differential on nameplates (Plater, or Blizzard's own nameplates without it).
 --
 -- Each enemy nameplate in combat gets the positive whole-number difference between your threat
--- and that mob's aggro holder. When you have aggro, compare against the highest other readable
--- threat value on that mob, or zero if no other unit has threat. Colour identifies who has aggro
--- and follows distance to the aggro-change threshold. If a required value is secret, no number shows.
+-- and the highest-threat other unit on that mob, or zero if no other unit has threat. Colour identifies who has aggro
+-- and follows distance to the aggro-change threshold. If exact subtraction is restricted, display
+-- Blizzard's relative-threat percentage instead of hiding the value.
 --
 -- WoW Forever hides threat numbers from addons for some mobs (see C_Secrets
--- .ShouldUnitThreatValuesBeSecret). Those plates show no number when an exact differential cannot
--- be calculated from the available data.
+-- .ShouldUnitThreatValuesBeSecret). Exact subtraction is impossible for secret values; in those
+-- cases show Blizzard's relative-threat percentage using the built-in text formatting path.
 --
 -- The scaled percentage, pull thresholds, colour steps and nameplate limit follow Zyin's
 -- "Threat to Aggro on Nameplates" WeakAura (https://wago.io/8UfXpy5hB), written anew here. The
@@ -110,23 +110,27 @@ local function ValuesSecret(unit, mob)
 	return false
 end
 
-local function ThreatValueSecret(unit, mob)
-	if ValuesSecret(unit, mob) then
-		return true
-	end
-	local ok, _, _, _, _, value = pcall(UnitDetailedThreatSituation, unit, mob)
-	return ok and IsSecret(value)
-end
-
 -- One unit's place on a mob's threat table, in threat per point of damage, or nil when it is not
 -- on the table or the numbers are hidden.
 function Threat.Read(unit, mob)
-	if not SafeCall(UnitExists, unit) or ValuesSecret(unit, mob) then
-		return nil
+	if not SafeCall(UnitExists, unit) then
+		return nil, 'unit-unavailable'
 	end
-	local isTanking, status, scaled, raw, value = SafeCall(UnitDetailedThreatSituation, unit, mob)
+	if ValuesSecret(unit, mob) then
+		return nil, 'threat-values-secret'
+	end
+	local ok, isTanking, status, scaled, raw, value = pcall(UnitDetailedThreatSituation, unit, mob)
+	if not ok then
+		return nil, 'threat-api-error'
+	end
+	if IsSecret(isTanking) or IsSecret(status) or IsSecret(scaled) or IsSecret(raw) or IsSecret(value) then
+		return nil, 'threat-api-returned-secret'
+	end
+	if status == nil and value == nil then
+		return nil, 'no-threat-row'
+	end
 	if type(value) ~= 'number' or type(status) ~= 'number' then
-		return nil
+		return nil, 'incomplete-threat-row'
 	end
 	return { unit = unit, isTanking = isTanking == true or status >= 2, status = status, scaled = scaled or 0, raw = raw or 0, value = value / Threat.VALUE_SCALE }
 end
@@ -147,9 +151,12 @@ end
 function Threat.GroupUnits()
 	local units = { 'player', 'pet' }
 	if IsInRaid() then
+		local playerRaidIndex = SafeCall(UnitInRaid, 'player')
 		for index = 1, (SafeCall(GetNumGroupMembers) or 0) do
-			units[#units + 1] = 'raid' .. index
-			units[#units + 1] = 'raidpet' .. index
+			if index ~= playerRaidIndex then
+				units[#units + 1] = 'raid' .. index
+				units[#units + 1] = 'raidpet' .. index
+			end
 		end
 	elseif IsInGroup() then
 		for index = 1, 4 do
@@ -160,6 +167,41 @@ function Threat.GroupUnits()
 	return units
 end
 
+-- Secret threat values cannot be subtracted in addon Lua. When the exact delta is blocked,
+-- display Blizzard's own relative-threat percentage directly through FontString formatting.
+local function ThreatPercentageFallback(mob, blockedReason)
+	local status = SafeCall(UnitThreatSituation, 'player', mob)
+	local isTanking = type(status) == 'number' and status >= 2
+	local percent, mode, hasPercent
+	if isTanking and type(UnitThreatPercentageOfLead) == 'function' then
+		local ok, leadPercent = pcall(UnitThreatPercentageOfLead, 'player', mob)
+		if ok and (type(leadPercent) == 'number' or IsSecret(leadPercent)) then
+			percent, mode, hasPercent = leadPercent, 'lead', true
+		end
+	end
+	if not hasPercent then
+		local ok, _, _, _, rawPercent = pcall(UnitDetailedThreatSituation, 'player', mob)
+		if ok and (type(rawPercent) == 'number' or IsSecret(rawPercent)) then
+			percent, mode, hasPercent = rawPercent, 'raw', true
+		end
+	end
+	if not hasPercent then
+		return nil, blockedReason
+	end
+	local step
+	if type(status) == 'number' and status >= 2 then
+		step = Threat.STEPS[1]
+	elseif status == 1 then
+		step = Threat.STEPS[2]
+	elseif status == 0 then
+		step = Threat.STEPS[4]
+	else
+		step = Threat.STEPS[3]
+	end
+	return { kind = 'threat-percentage', value = percent, mode = mode }, step.r, step.g, step.b, step.size,
+		'shown-' .. mode .. '-percentage-fallback'
+end
+
 -- What to show for one mob: the text, and its colour as r, g, b, and font size. nil shows nothing.
 function Threat.Differential(mob)
 	local me = Threat.Read('player', mob)
@@ -167,29 +209,38 @@ function Threat.Differential(mob)
 		-- The API returns no threat-table row before the player has acted on this mob. Treat that
 		-- readable absence as zero so a visible holder still produces a useful per-mob difference.
 		if ValuesSecret('player', mob) or not SafeCall(UnitExists, mob) then
-			return nil
+			local reason = ValuesSecret('player', mob) and 'player-threat-values-secret' or 'mob-unit-unavailable'
+			if reason == 'player-threat-values-secret' then
+				local fallback, r, g, b, size, fallbackReason = ThreatPercentageFallback(mob, reason)
+				if fallback then return fallback, r, g, b, size, fallbackReason end
+			end
+			return nil, reason
 		end
 		local ok, isTanking, status, scaled, raw, value = pcall(UnitDetailedThreatSituation, 'player', mob)
-		if not ok or IsSecret(isTanking) or IsSecret(status) or IsSecret(scaled) or IsSecret(raw) or IsSecret(value)
-			or status ~= nil or value ~= nil then
-			return nil
+		if not ok then
+			return nil, 'player-threat-api-error'
+		end
+		if IsSecret(isTanking) or IsSecret(status) or IsSecret(scaled) or IsSecret(raw) or IsSecret(value) then
+			local fallback, r, g, b, size, fallbackReason = ThreatPercentageFallback(mob, 'player-threat-api-returned-secret')
+			if fallback then return fallback, r, g, b, size, fallbackReason end
+			return nil, 'player-threat-api-returned-secret'
+		end
+		if status ~= nil or value ~= nil then
+			return nil, 'player-threat-row-incomplete'
 		end
 		me = { unit = 'player', isTanking = false, status = nil, scaled = 0, raw = 0, value = 0 }
 	end
 
-	local holder, highestOther
+	local highestOther
 	local hiddenOtherThreat = false
 	for _, unit in ipairs(Threat.GroupUnits()) do
-		if unit ~= 'player' and not SafeCall(UnitIsUnit, unit, 'player') then
-			local other = Threat.Read(unit, mob)
+		if unit ~= 'player' then
+			local other, otherReadReason = Threat.Read(unit, mob)
 			if other then
 				if other.value > 0 and (not highestOther or other.value > highestOther.value) then
 					highestOther = other
 				end
-				if other.isTanking then
-					holder = other
-				end
-			elseif SafeCall(UnitExists, unit) and ThreatValueSecret(unit, mob) then
+			elseif SafeCall(UnitExists, unit) and otherReadReason ~= 'no-threat-row' then
 				hiddenOtherThreat = true
 			end
 		end
@@ -201,25 +252,29 @@ function Threat.Differential(mob)
 	end
 	local distance
 	if me.isTanking then
-		-- The mob targets you, but the tank may still have threat. Compare against the strongest
+		-- The mob targets you, but another unit may still have threat. Compare against the strongest
 		-- other unit on this mob; absent threat rows mean zero. Keep your aggro color red.
 		if hiddenOtherThreat then
-			return nil
+			local fallback, r, g, b, size, fallbackReason = ThreatPercentageFallback(mob, 'other-unit-threat-unreadable')
+			if fallback then return fallback, r, g, b, size, fallbackReason end
+			return nil, 'other-unit-threat-unreadable'
 		end
-		return FormatDifference(me.value - (highestOther and highestOther.value or 0)), 1, 0.01, 0, Threat.STEPS[1].size
+		return FormatDifference(me.value - (highestOther and highestOther.value or 0)), 1, 0.01, 0, Threat.STEPS[1].size, 'shown-player-has-aggro'
 	end
 
-	-- Compare with this mob's current holder, not another group's highest threat on a different mob.
-	-- A hidden holder value makes an exact differential impossible, so do not substitute a raw value.
-	local pullAt = PullPoint(me, holder, inMelee)
-	if not holder and hiddenOtherThreat then
-		return nil
+	-- Compare with the highest-threat other unit on this mob. A hidden unit could outrank a
+	-- readable one, so do not claim an exact delta when any possible competitor is unreadable.
+	if hiddenOtherThreat then
+		local fallback, r, g, b, size, fallbackReason = ThreatPercentageFallback(mob, 'aggro-holder-threat-unreadable')
+		if fallback then return fallback, r, g, b, size, fallbackReason end
+		return nil, 'aggro-holder-threat-unreadable'
 	end
-	local difference = me.value - (holder and holder.value or 0)
+	local pullAt = PullPoint(me, highestOther, inMelee)
+	local difference = me.value - (highestOther and highestOther.value or 0)
 	-- Colour uses the remaining pull margin; the displayed number is the direct threat delta.
 	distance = pullAt and math.max(0, pullAt - me.value) or math.max(0, -difference)
 	local step = distance <= 0 and Threat.STEPS[2] or Threat.Step(distance)
-	return FormatDifference(difference), step.r, step.g, step.b, step.size
+	return FormatDifference(difference), step.r, step.g, step.b, step.size, highestOther and 'shown-highest-other-unit' or 'shown-zero-comparator'
 end
 
 --------------------------------------------------------------------------------
@@ -228,6 +283,68 @@ end
 
 local plates = {}   -- nameplate unit token -> true while its plate is shown
 local plateCount = 0
+local DEBUG_LOG_LIMIT = 100
+local DEBUG_LOG_INTERVAL = 5
+local lastDebugReason = {}
+
+local function RecordDebug(unit, reason)
+	local db = ProkinMinimapDB
+	if type(db) ~= 'table' or db.threatDebugEnabled ~= true then
+		return
+	end
+	local now = SafeCall(GetTime) or 0
+	local previous = lastDebugReason[unit]
+	if previous and previous.reason == reason and now - previous.time < DEBUG_LOG_INTERVAL then
+		return
+	end
+	lastDebugReason[unit] = { reason = reason, time = now }
+	local log = db.threatDebugLog
+	if type(log) ~= 'table' then
+		log = {}
+		db.threatDebugLog = log
+	end
+	log[#log + 1] = string.format('%.1f %s %s', now, tostring(unit), tostring(reason))
+	while #log > DEBUG_LOG_LIMIT do
+		table.remove(log, 1)
+	end
+end
+
+function Threat.SetDebugLogging(enabled)
+	if type(ProkinMinimapDB) ~= 'table' then
+		return false
+	end
+	ProkinMinimapDB.threatDebugEnabled = enabled == true
+	if enabled then
+		ProkinMinimapDB.threatDebugLog = {}
+		wipe(lastDebugReason)
+	end
+	return true
+end
+
+function Threat.DebugLoggingStatus()
+	local db = ProkinMinimapDB
+	local log = type(db) == 'table' and db.threatDebugLog or nil
+	return type(db) == 'table' and db.threatDebugEnabled == true or false,
+		type(log) == 'table' and #log or 0
+end
+
+function Threat.PrintDebugLog(print)
+	local _, count = Threat.DebugLoggingStatus()
+	local log = type(ProkinMinimapDB) == 'table' and ProkinMinimapDB.threatDebugLog or nil
+	print(string.format('Threat debug log: %d entries (showing up to 20 latest).', count))
+	if type(log) ~= 'table' or #log == 0 then
+		print('No threat debug entries yet. Enable with /pkm threat debug on, then fight a mob.')
+		return
+	end
+	for index = math.max(1, #log - 19), #log do
+		print('  ' .. tostring(log[index]))
+	end
+end
+
+local function PlateUnit(plate)
+	return plate and (plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
+		or (plate.unitFrame and plate.unitFrame.unit))
+end
 
 -- The health bar to sit beside: Plater's when Plater owns the plate, otherwise Blizzard's.
 local function HealthBar(plate)
@@ -267,29 +384,55 @@ end
 function Threat.UpdatePlate(unit)
 	local plate = type(C_NamePlate) == 'table' and SafeCall(C_NamePlate.GetNamePlateForUnit, unit)
 	if not plate then
+		RecordDebug(unit, 'no-nameplate-frame')
 		return
 	end
 
-	local show, r, g, b, size
-	if Threat.IsEnabled() and plateCount <= Threat.MAX_PLATES and SafeCall(UnitCanAttack, 'player', unit)
-		and not SafeCall(UnitIsPlayer, unit) and not SafeCall(UnitIsDead, unit) and SafeCall(UnitAffectingCombat, unit) then
-		show, r, g, b, size = Threat.Differential(unit)
+	local show, r, g, b, size, reason
+	local attackable = SafeCall(UnitCanAttack, 'player', unit)
+	local isPlayer = SafeCall(UnitIsPlayer, unit)
+	local isDead = SafeCall(UnitIsDead, unit)
+	local inCombat = SafeCall(UnitAffectingCombat, unit)
+	if not Threat.IsEnabled() then
+		reason = 'meter-disabled-in-options'
+	elseif plateCount > Threat.MAX_PLATES then
+		reason = 'nameplate-limit-exceeded'
+	elseif attackable == false then
+		reason = 'mob-not-attackable'
+	elseif isPlayer == true then
+		reason = 'nameplate-is-player'
+	elseif isDead == true then
+		reason = 'mob-is-dead'
+	elseif inCombat == false then
+		reason = 'mob-not-in-combat'
+	else
+		show, r, g, b, size, reason = Threat.Differential(unit)
 	end
 
 	if not show then
+		RecordDebug(unit, reason or 'differential-returned-no-value')
 		HideText(plate)
 		return
 	end
 	local text = TextFor(plate)
-	if text then
-		local font = text:GetFont()
-		if font then
-			text:SetFont(font, size or 10, 'OUTLINE')
-		end
-		text:SetText(show)
-		text:SetTextColor(r, g, b)
-		text:Show()
+	if not text then
+		RecordDebug(unit, 'health-bar-not-found')
+		HideText(plate)
+		return
 	end
+	local font = text:GetFont()
+	if font then
+		text:SetFont(font, size or 10, 'OUTLINE')
+	end
+	if type(show) == 'table' and show.kind == 'threat-percentage' then
+		-- SetFormattedText may render the Blizzard-provided secret percentage without exposing it to Lua.
+		text:SetFormattedText('%1.0f%%', show.value)
+	else
+		text:SetText(show)
+	end
+	text:SetTextColor(r, g, b)
+	text:Show()
+	RecordDebug(unit, reason or 'shown')
 end
 
 function Threat.UpdateAll()
@@ -327,7 +470,7 @@ end
 function Threat.ScanPlates()
 	local list = type(C_NamePlate) == 'table' and SafeCall(C_NamePlate.GetNamePlates)
 	for _, plate in ipairs(type(list) == 'table' and list or {}) do
-		local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit) or (plate.unitFrame and plate.unitFrame.unit)
+		local unit = PlateUnit(plate)
 		if type(unit) == 'string' and not IsSecret(unit) then
 			Threat.OnPlateAdded(unit)
 		end
@@ -337,58 +480,85 @@ end
 -- /pkm threat: each step of the decision for your target, to see why a number does or doesn't show.
 function Threat.Diagnose(print)
 	local unit = SafeCall(UnitExists, 'target') and 'target' or nil
+	local debugEnabled, debugCount = Threat.DebugLoggingStatus()
 	print(string.format('Threat differential: %s. Nameplates tracked: %d (limit %d). In combat: %s. Group: %s.',
 		Threat.IsEnabled() and 'on' or 'off (Options)', plateCount, Threat.MAX_PLATES,
 		tostring(SafeCall(UnitAffectingCombat, 'player') and true or false),
 		IsInRaid() and 'raid' or IsInGroup() and 'party' or 'solo'))
+	print(string.format('Threat debug logging: %s (%d saved entries). Use /pkm threat debug on|off|log|clear.',
+		debugEnabled and 'on' or 'off', debugCount))
 	if not unit then
 		print('Target an enemy in combat, then run /pkm threat again.')
 		return
 	end
 
 	local plate = type(C_NamePlate) == 'table' and SafeCall(C_NamePlate.GetNamePlateForUnit, 'target')
-	local plateUnit = plate and (plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit))
-	print(string.format('Target nameplate: %s (%s). Health bar: %s. Attackable: %s. Mob in combat: %s.',
+	local plateUnit = PlateUnit(plate)
+	local healthBar = HealthBar(plate)
+	local attackable = SafeCall(UnitCanAttack, 'player', 'target')
+	local isPlayer = SafeCall(UnitIsPlayer, 'target')
+	local isDead = SafeCall(UnitIsDead, 'target')
+	local inCombat = SafeCall(UnitAffectingCombat, 'target')
+	print(string.format('Target nameplate: %s (%s). Health bar: %s. Attackable: %s. Dead: %s. Mob in combat: %s. Plate count allowed: %s.',
 		plate and 'found' or 'NOT FOUND (turn on enemy nameplates)', tostring(plateUnit),
-		plate and plate.unitFrame and plate.unitFrame.healthBar and 'Plater' or (HealthBar(plate) and 'Blizzard') or 'none',
-		tostring(SafeCall(UnitCanAttack, 'player', 'target') and true or false), tostring(SafeCall(UnitAffectingCombat, 'target') and true or false)))
+		plate and plate.unitFrame and plate.unitFrame.healthBar and 'Plater' or (healthBar and 'Blizzard') or 'none',
+		tostring(attackable), tostring(isDead), tostring(inCombat),
+		plateCount <= Threat.MAX_PLATES and 'yes' or 'no (more than 40 plates)'))
 
 	local mob = plateUnit or 'target'
-	local secrets = type(C_Secrets) == 'table' and C_Secrets.ShouldUnitThreatValuesBeSecret
-	print(string.format('Game hides your threat values for it: %s.', secrets and tostring(SafeCall(secrets, 'player', mob)) or 'no check on this client'))
+	local secrets = type(C_Secrets) == 'table' and C_Secrets or nil
+	local hidesValues = secrets and secrets.ShouldUnitThreatValuesBeSecret
+	local hidesState = secrets and secrets.ShouldUnitThreatStateBeSecret
+	print(string.format('Threat access: values secret=%s; threat state secret=%s.',
+		hidesValues and tostring(SafeCall(hidesValues, 'player', mob)) or 'API unavailable',
+		hidesState and tostring(SafeCall(hidesState, 'player', mob)) or 'API unavailable'))
+	local meterTypes = type(Enum) == 'table' and Enum.DamageMeterType or nil
+	local hasThreatMeterType = type(meterTypes) == 'table' and type(meterTypes.Threat) == 'number'
+	local meterReason = 'C_DamageMeter unavailable'
+	if type(C_DamageMeter) == 'table' and type(C_DamageMeter.IsDamageMeterAvailable) == 'function' then
+		local ok, available, unavailableReason = pcall(C_DamageMeter.IsDamageMeterAvailable)
+		if ok then
+			meterReason = available == true and 'available' or tostring(unavailableReason)
+		else
+			meterReason = 'availability API error'
+		end
+	end
+	print(string.format('Blizzard damage meter: %s; threat session type: %s. Its damage/healing totals are not per-mob threat values.',
+		tostring(meterReason), hasThreatMeterType and 'present' or 'not exposed'))
 	local ok, isTanking, status, scaled, raw, value = pcall(UnitDetailedThreatSituation, 'player', mob)
 	local function Show(v) if IsSecret(v) then return 'secret' end return tostring(v) end
-	print(string.format('Your threat: ok=%s tanking=%s status=%s scaled=%s raw=%s value=%s (reported at %d per damage).',
+	print(string.format('Your threat: ok=%s tanking=%s status=%s scaled=%s raw=%s value=%s (scale=%d).',
 		tostring(ok), Show(isTanking), Show(status), Show(scaled), Show(raw), Show(value), Threat.VALUE_SCALE))
 	for _, other in ipairs(Threat.GroupUnits()) do
 		if other ~= 'player' and SafeCall(UnitExists, other) then
-			local entry = Threat.Read(other, mob)
+			local entry, readReason = Threat.Read(other, mob)
 			if entry then
 				print(string.format('  %s (%s): tanking=%s scaled=%.0f value=%.0f', other, tostring(SafeCall(UnitName, other)), tostring(entry.isTanking), entry.scaled, entry.value))
 			else
-				local _, otherStatus = pcall(UnitDetailedThreatSituation, other, mob)
-				print(string.format('  %s (%s): %s', other, tostring(SafeCall(UnitName, other)),
-					(IsSecret(otherStatus) or ValuesSecret(other, mob)) and 'hidden by the game' or 'not on the threat table'))
+				print(string.format('  %s: %s (%s)', other, readReason or 'unreadable', tostring(SafeCall(UnitName, other))))
 			end
 		end
 	end
-	local text = Threat.Differential(mob)
-	if text then
-		print('Shows: ' .. text)
+	local text, reason = Threat.Differential(mob)
+	if type(text) == 'table' and text.kind == 'threat-percentage' then
+		print(string.format('Exact integer delta blocked (%s); display fallback is Blizzard %s threat percentage.',
+			tostring(reason or 'restricted values'), tostring(text.mode)))
+	elseif text then
+		print(string.format('Differential: %s (positive integer); calculation=%s.', text, reason or 'available'))
 	else
-		local hidden = ThreatValueSecret('player', mob)
-		for _, other in ipairs(Threat.GroupUnits()) do
-			if other ~= 'player' and not SafeCall(UnitIsUnit, other, 'player')
-				and SafeCall(UnitExists, other) and ThreatValueSecret(other, mob) then
-				hidden = true
-			end
-		end
-		if hidden then
-		print('Shows: nothing (the game hides a threat value needed for an exact differential).')
-		else
-			print('Shows: nothing (no readable threat data for your unit or this mob).')
-		end
+		print('Differential: NO NUMBER (' .. tostring(reason or 'unknown reason') .. ').')
 	end
+	local currentReason = reason or (text and 'shown' or 'no-value')
+	if not Threat.IsEnabled() then currentReason = 'meter-disabled-in-options'
+	elseif not plate then currentReason = 'no-nameplate-frame'
+	elseif not healthBar then currentReason = 'health-bar-not-found'
+	elseif attackable == false then currentReason = 'mob-not-attackable'
+	elseif isPlayer == true then currentReason = 'nameplate-is-player'
+	elseif isDead == true then currentReason = 'mob-is-dead'
+	elseif inCombat == false then currentReason = 'mob-not-in-combat'
+	elseif plateCount > Threat.MAX_PLATES then currentReason = 'nameplate-limit-exceeded'
+	end
+	print('Nameplate result: ' .. currentReason .. '.')
 end
 
 if type(CreateFrame) == 'function' then
