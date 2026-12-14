@@ -1,3 +1,8 @@
+## v1.0.79
+- The Revelation proc now plays the raid-warning sound the instant the buff lands, even in combat. WoW Forever hides buffs from addons during combat, so the game itself now plays the sound (`C_UnitAuras.AddAuraSound`).
+- Removed the Revelation banner. The option is now "Revelation proc sound".
+- Added `/pkm rev` Revelation diagnostics, with opt-in logging (`/pkm rev debug on|off|log|clear`).
+
 ## v1.0.78
 - Add opt-in, bounded threat display logging and expand `/pkm threat` diagnostics to identify per-mob hidden values and nameplate display gates.
 - Compare the differential with the highest-threat other unit on each mob, and use Blizzard's relative-threat percentage as a single-value fallback when secret values prevent exact subtraction.

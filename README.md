@@ -65,7 +65,7 @@ On Forever, Blizzard's native queue eye replaces the LFG proxy button, so it app
 - `/pkm buffs reset` - clear the saved buff position, then `/reload` to restore Blizzard's position
 - `/pkm mark` - show smart marking status and your group's crowd control. Icons follow the standard convention: Skull and Cross kill first; Moon is Polymorph (Mage); Square is Freezing Trap (Hunter); Star is Sap (Rogue) or the third kill target; Diamond is Banish, Seduce or Fear (Warlock); Triangle is Hibernate or Entangling Roots (Druid) or the off-tank's elite; Circle is Shackle Undead or Mind Control (Priest), or the stack marker on your tank
 - `/pkm mark key <key>` - change the Mark Pack key (default **5**). You can also set it in Prokin Minimap Options. It marks the pack in front of you on your own, as a party leader, or as a raid leader or assistant; `/pkm mark key none` turns it off, `/pkm mark key default` restores 5. The account-wide "Prokin Mark Pack" macro does the same from an action bar
-- Revelation weapon enchant procs show a pulsing banner in the middle of the screen with a sound, until the buff fades or for up to 6 seconds. Turn it off with "Show Revelation proc alert" in Options.
+- Revelation weapon enchant procs play the raid-warning sound the moment the buff lands, in or out of combat. Turn it off with "Revelation proc sound" in Options. `/pkm rev` shows Revelation diagnostics.
 - `/pkm mark on` / `/pkm mark off` - turn smart marking on or off; `/pkm mark anyone` also marks when you are not the leader, `/pkm mark leader` restores the default
 - `/pkm mark priority` / `/pkm mark ignore` - always kill your target's NPC first, or never mark it; repeat to undo
 - `/pkm mark clear` - remove raid icons (on Forever, use the Clear All Marks key binding)

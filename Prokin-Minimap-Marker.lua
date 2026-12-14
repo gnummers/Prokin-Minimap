@@ -1183,9 +1183,7 @@ function Marker.CheckRevelationAura()
 		end
 	end
 	Marker.revelationWasActive = found
-	if not found then
-		Marker.HideRevelationBanner()
-	end
+	Marker.RevelationDebug('full scan finished, found=' .. tostring(found))
 end
 
 local function CheckRevelationAuraUpdate(updateInfo)
@@ -1220,127 +1218,231 @@ local function CheckRevelationAuraUpdate(updateInfo)
 	return false
 end
 
--- The Revelation alert can be turned off in Options ("Show Revelation proc alert").
+-- The Revelation sound can be turned off in Options ("Revelation proc sound").
 function Marker.IsRevelationAlertEnabled()
 	return type(ProkinMinimapDB) ~= 'table' or ProkinMinimapDB.showRevelationAlert ~= false
 end
 
--- A banner in the upper middle of the screen: the Revelation icon, "REVELATION!" and what the
--- proc does, pulsing for REVELATION_BANNER_SECONDS or until the buff fades.
-Marker.REVELATION_BANNER_SECONDS = 6
-
-function Marker.EnsureRevelationBanner()
-	if Marker.revelationBanner or type(CreateFrame) ~= 'function' then
-		return Marker.revelationBanner
-	end
-
-	local banner = CreateFrame('Frame', 'ProkinMinimapRevelationAlert', UIParent)
-	banner:SetSize(260, 54)
-	banner:SetPoint('CENTER', UIParent, 'CENTER', 0, 180)
-	banner:SetFrameStrata('HIGH')
-	banner:EnableMouse(false)
-	banner:Hide()
-
-	banner.border = banner:CreateTexture(nil, 'BACKGROUND')
-	banner.border:SetPoint('TOPLEFT', banner, 'TOPLEFT', -2, 2)
-	banner.border:SetPoint('BOTTOMRIGHT', banner, 'BOTTOMRIGHT', 2, -2)
-	banner.border:SetColorTexture(0.95, 0.80, 0.10, 0.9)
-
-	banner.background = banner:CreateTexture(nil, 'BORDER')
-	banner.background:SetAllPoints(banner)
-	banner.background:SetColorTexture(0.05, 0.05, 0.05, 0.9)
-
-	banner.icon = banner:CreateTexture(nil, 'ARTWORK')
-	banner.icon:SetSize(36, 36)
-	banner.icon:SetPoint('LEFT', banner, 'LEFT', 10, 0)
-	banner.icon:SetTexture([[Interface\Icons\Spell_Nature_Lightningshield]])
-
-	banner.label = banner:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightLarge')
-	banner.label:SetPoint('LEFT', banner.icon, 'RIGHT', 10, 7)
-	banner.label:SetText('REVELATION!')
-	banner.label:SetTextColor(1, 0.9, 0.1)
-
-	banner.detail = banner:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
-	banner.detail:SetPoint('LEFT', banner.icon, 'RIGHT', 10, -11)
-	banner.detail:SetText('Next spell guaranteed crit')
-	banner.detail:SetTextColor(0.85, 0.85, 0.85)
-
-	-- The pulse is optional: without it the banner still shows, just without pulsing.
-	local pulse = banner.CreateAnimationGroup and banner:CreateAnimationGroup()
-	local fade = pulse and pulse.CreateAnimation and pulse:CreateAnimation('Alpha')
-	if fade then
-		pulse:SetLooping('BOUNCE')
-		fade:SetFromAlpha(1)
-		fade:SetToAlpha(0.35)
-		fade:SetDuration(0.4)
-		if fade.SetSmoothing then
-			fade:SetSmoothing('IN_OUT')
-		end
-		banner.pulse = pulse
-	end
-
-	Marker.revelationBanner = banner
-	return banner
-end
-
-function Marker.ShowRevelationBanner()
-	local banner = Marker.EnsureRevelationBanner()
-	if not banner then
-		return false
-	end
-
-	banner:Show()
-	if banner.pulse and not banner.pulse:IsPlaying() then
-		banner.pulse:Play()
-	end
-
-	-- Each proc restarts the timer; an older timer that fires later leaves the banner alone.
-	Marker.revelationBannerToken = (Marker.revelationBannerToken or 0) + 1
-	local token = Marker.revelationBannerToken
-	if type(C_Timer) == 'table' and C_Timer.After then
-		C_Timer.After(Marker.REVELATION_BANNER_SECONDS, function()
-			if Marker.revelationBannerToken == token then
-				Marker.HideRevelationBanner()
-			end
-		end)
-	end
-	return true
-end
-
-function Marker.HideRevelationBanner()
-	local banner = Marker.revelationBanner
-	if not banner then
-		return
-	end
-	if banner.pulse and banner.pulse:IsPlaying() then
-		banner.pulse:Stop()
-	end
-	banner:Hide()
-end
-
 function Marker.NotifyRevelation(spellID, isRefresh)
+	Marker.RevelationDebug(string.format('NotifyRevelation spellID=%s refresh=%s wasActive=%s', (IsSecret(spellID) and '<secret>' or tostring(spellID)), tostring(isRefresh), tostring(Marker.revelationWasActive)))
 	if Marker.revelationWasActive and not isRefresh then return end
 	Marker.revelationWasActive = true
 	if not Marker.IsRevelationAlertEnabled() then
 		return
 	end
-	local message = 'Revelation proc!'
-	if not Marker.ShowRevelationBanner() then
-		if type(UIErrorsFrame) == 'table' and type(UIErrorsFrame.AddMessage) == 'function' then
-			UIErrorsFrame:AddMessage(message, 1, 0.82, 0.2, 1, 3)
-		elseif DEFAULT_CHAT_FRAME then
-			DEFAULT_CHAT_FRAME:AddMessage('|cffffd24a' .. message .. '|r')
-		end
+	-- A new proc is already announced by the engine sound (see SyncRevelationSounds); only a
+	-- refresh, which the engine does not announce, or a client without AddAuraSound needs the
+	-- addon to play the raid-warning sound itself.
+	if isRefresh or not Marker.HasRevelationSounds() then
+		Marker.PlayRevelationSound()
+	end
+end
+
+function Marker.PlayRevelationSound()
+	if type(PlaySoundFile) == 'function' and pcall(PlaySoundFile, Marker.REVELATION_SOUND_FILE_ID, 'Master') then
+		return
 	end
 	if type(PlaySound) == 'function' then
-		pcall(PlaySound, 888)
+		pcall(PlaySound, 8959, 'Master') -- RAID_WARNING sound kit
 	end
+end
+
+-- In combat, WoW Forever hides aura spell IDs and names from addons, so the addon cannot tell
+-- that Revelation landed until combat ends. C_UnitAuras.AddAuraSound asks the game itself to play
+-- a sound the moment one of these spells is applied to the player, hidden or not. Registration
+-- is refused in combat, so it happens on login and whenever combat ends.
+Marker.REVELATION_SOUND_FILE_ID = 567397 -- Sound/Interface/RaidWarning.ogg
+
+function Marker.HasRevelationSounds()
+	return type(Marker.revelationSoundHandles) == 'table' and next(Marker.revelationSoundHandles) ~= nil
+end
+
+function Marker.SyncRevelationSounds()
+	local unitAuras = type(C_UnitAuras) == 'table' and C_UnitAuras or nil
+	if not unitAuras or type(unitAuras.AddAuraSound) ~= 'function' then
+		return
+	end
+	if type(InCombatLockdown) == 'function' and InCombatLockdown() then
+		return
+	end
+	local handles = Marker.revelationSoundHandles or {}
+	Marker.revelationSoundHandles = handles
+
+	if not Marker.IsRevelationAlertEnabled() then
+		for spellID, handle in pairs(handles) do
+			if type(unitAuras.RemoveAuraSound) == 'function' then
+				pcall(unitAuras.RemoveAuraSound, handle)
+			end
+			handles[spellID] = nil
+		end
+		return
+	end
+
+	local trigger = type(Enum) == 'table' and type(Enum.UnitAuraSoundTrigger) == 'table' and Enum.UnitAuraSoundTrigger.Added or 0
+	for spellID in pairs(Marker.REVELATION_AURA_IDS) do
+		if not handles[spellID] then
+			local ok, handle = pcall(unitAuras.AddAuraSound, trigger, {
+				unitToken = 'player',
+				spellID = spellID,
+				soundFileID = Marker.REVELATION_SOUND_FILE_ID,
+				outputChannel = 'Master',
+				throttleSeconds = 1,
+			})
+			if ok and handle and not IsSecret(handle) then
+				handles[spellID] = handle
+			end
+			Marker.RevelationDebug(string.format('AddAuraSound %d ok=%s handle=%s', spellID, tostring(ok), IsSecret(handle) and '<secret>' or tostring(handle)))
+		end
+	end
+end
+
+-- Revelation diagnostics: /pkm revelation prints a snapshot; /pkm revelation debug on records
+-- every player UNIT_AURA in ProkinMinimapDB.revelationDebugLog (saved, capped) so the moment a
+-- proc lands can be inspected after a /reload.
+Marker.REVELATION_DEBUG_MAX = 400
+
+local function DescribeValue(value)
+	if IsSecret(value) then
+		return '<secret>'
+	end
+	return tostring(value)
+end
+
+local function DescribeAura(aura)
+	if IsSecret(aura) then
+		return '<secret value>'
+	end
+	if aura == nil then
+		return 'nil'
+	end
+	if type(aura) ~= 'table' then
+		return type(aura)
+	end
+	local parts = {}
+	for _, key in ipairs({ 'auraInstanceID', 'spellId', 'name', 'icon', 'sourceUnit', 'duration', 'expirationTime' }) do
+		local ok, value = pcall(function()
+			return aura[key]
+		end)
+		parts[#parts + 1] = key .. '=' .. (ok and DescribeValue(value) or '<error>')
+	end
+	return table.concat(parts, ' ')
+end
+
+function Marker.IsRevelationDebugOn()
+	return type(ProkinMinimapDB) == 'table' and ProkinMinimapDB.revelationDebug == true
+end
+
+function Marker.RevelationDebug(message)
+	if not Marker.IsRevelationDebugOn() then
+		return
+	end
+	local log = ProkinMinimapDB.revelationDebugLog
+	if type(log) ~= 'table' then
+		log = {}
+		ProkinMinimapDB.revelationDebugLog = log
+	end
+	local now = type(GetTime) == 'function' and GetTime() or 0
+	local combat = type(InCombatLockdown) == 'function' and InCombatLockdown() and ' [combat]' or ''
+	log[#log + 1] = string.format('%.3f%s %s', now, combat, message)
+	while #log > Marker.REVELATION_DEBUG_MAX do
+		table.remove(log, 1)
+	end
+end
+
+function Marker.DescribeAuraUpdate(updateInfo)
+	if IsSecret(updateInfo) or type(updateInfo) ~= 'table' then
+		return 'updateInfo=' .. DescribeValue(updateInfo)
+	end
+	local secretAuras = type(C_Secrets) == 'table' and type(C_Secrets.ShouldAurasBeSecret) == 'function' and select(2, pcall(C_Secrets.ShouldAurasBeSecret))
+	local parts = { 'aurasSecret=' .. DescribeValue(secretAuras), 'isFullUpdate=' .. DescribeValue(updateInfo.isFullUpdate) }
+	local added = updateInfo.addedAuras
+	if type(added) == 'table' and not IsSecret(added) then
+		for index, aura in pairs(added) do
+			parts[#parts + 1] = 'added[' .. tostring(index) .. ']{' .. DescribeAura(aura) .. '}'
+			local instanceID = ReadRevelationUpdateField(aura, 'auraInstanceID')
+			local getByID = type(C_UnitAuras) == 'table' and C_UnitAuras.GetAuraDataByAuraInstanceID
+			if instanceID and type(getByID) == 'function' then
+				local ok, fresh = pcall(getByID, 'player', instanceID)
+				parts[#parts + 1] = '  byInstance{' .. (ok and DescribeAura(fresh) or 'error') .. '}'
+			end
+		end
+	elseif IsSecret(added) or added ~= nil then
+		parts[#parts + 1] = 'addedAuras=' .. DescribeValue(added)
+	end
+	for _, key in ipairs({ 'updatedAuraInstanceIDs', 'removedAuraInstanceIDs' }) do
+		local list = updateInfo[key]
+		if type(list) == 'table' and not IsSecret(list) then
+			local ids = {}
+			for _, id in pairs(list) do
+				ids[#ids + 1] = DescribeValue(id)
+			end
+			parts[#parts + 1] = key .. '={' .. table.concat(ids, ',') .. '}'
+		elseif IsSecret(list) or list ~= nil then
+			parts[#parts + 1] = key .. '=' .. DescribeValue(list)
+		end
+	end
+	return table.concat(parts, ' ')
+end
+
+function Marker.DiagnoseRevelation(print)
+	print = print or Print
+	print(string.format('Revelation: alert %s, wasActive=%s, issecretvalue=%s, combat=%s.',
+		Marker.IsRevelationAlertEnabled() and 'on' or 'off', tostring(Marker.revelationWasActive),
+		tostring(type(issecretvalue) == 'function'), tostring(type(InCombatLockdown) == 'function' and InCombatLockdown())))
+	if type(C_Secrets) == 'table' then
+		local function Ask(name, ...)
+			local fn = C_Secrets[name]
+			if type(fn) ~= 'function' then
+				return 'n/a'
+			end
+			local ok, result = pcall(fn, ...)
+			return ok and DescribeValue(result) or 'error'
+		end
+		print(string.format('  HasSecretRestrictions=%s ShouldAurasBeSecret=%s', Ask('HasSecretRestrictions'), Ask('ShouldAurasBeSecret')))
+		for spellID in pairs(Marker.REVELATION_AURA_IDS) do
+			print(string.format('  %d: GetSpellAuraSecrecy=%s (0 never, 1 always, 2 in combat) ShouldSpellAuraBeSecret=%s',
+				spellID, Ask('GetSpellAuraSecrecy', spellID), Ask('ShouldSpellAuraBeSecret', spellID)))
+		end
+	end
+	local soundCount = 0
+	for _ in pairs(Marker.revelationSoundHandles or {}) do
+		soundCount = soundCount + 1
+	end
+	print(string.format('  Engine proc sounds registered: %d (AddAuraSound %s).', soundCount,
+		type(C_UnitAuras) == 'table' and type(C_UnitAuras.AddAuraSound) == 'function' and 'available' or 'missing'))
+	local unitAuras = type(C_UnitAuras) == 'table' and C_UnitAuras or {}
+	if type(unitAuras.GetPlayerAuraBySpellID) == 'function' then
+		for spellID in pairs(Marker.REVELATION_AURA_IDS) do
+			local ok, aura = pcall(unitAuras.GetPlayerAuraBySpellID, spellID)
+			if not ok or IsSecret(aura) or aura ~= nil then
+				print(string.format('  GetPlayerAuraBySpellID(%d): %s', spellID, ok and DescribeAura(aura) or 'error'))
+			end
+		end
+	end
+	if type(unitAuras.GetAuraDataByIndex) == 'function' then
+		for index = 1, 40 do
+			local ok, aura = pcall(unitAuras.GetAuraDataByIndex, 'player', index, 'HELPFUL')
+			if not ok or (not IsSecret(aura) and aura == nil) then break end
+			print(string.format('  buff %d: %s', index, DescribeAura(aura)))
+		end
+	elseif type(UnitBuff) == 'function' then
+		for index = 1, 40 do
+			local name, icon, _, _, _, _, _, _, _, _, spellID = UnitBuff('player', index)
+			if not IsSecret(name) and name == nil then break end
+			print(string.format('  UnitBuff %d: name=%s spellID=%s icon=%s', index, DescribeValue(name), DescribeValue(spellID), DescribeValue(icon)))
+		end
+	end
+	local log = type(ProkinMinimapDB) == 'table' and ProkinMinimapDB.revelationDebugLog
+	print(string.format('Revelation debug logging is %s; %d entries saved.', Marker.IsRevelationDebugOn() and 'on' or 'off', type(log) == 'table' and #log or 0))
 end
 
 function Marker.OnEvent(_, event, ...)
 	if event == 'UNIT_AURA' then
 		local unit, updateInfo = ...
 		if unit == 'player' then
+			if Marker.IsRevelationDebugOn() then
+				Marker.RevelationDebug('UNIT_AURA ' .. Marker.DescribeAuraUpdate(updateInfo))
+			end
 			if not CheckRevelationAuraUpdate(updateInfo) then
 				Marker.CheckRevelationAura()
 			end
@@ -1377,6 +1479,7 @@ function Marker.OnEvent(_, event, ...)
 	if event == 'PLAYER_ENTERING_WORLD' or event == 'GROUP_ROSTER_UPDATE' or event == 'PARTY_LEADER_CHANGED' then
 		if event == 'PLAYER_ENTERING_WORLD' then
 			Marker.revelationWasActive = false
+			Marker.SyncRevelationSounds()
 			Wipe(Marker.assigned)
 			Wipe(Marker.tankMarked)
 			if Marker.IS_FOREVER and type(C_Timer) == 'table' and C_Timer.After then
@@ -1385,6 +1488,10 @@ function Marker.OnEvent(_, event, ...)
 		end
 		Marker.AnnounceState()
 		Marker.ApplyPackBinding()
+	end
+
+	if event == 'PLAYER_REGEN_ENABLED' then
+		Marker.SyncRevelationSounds()
 	end
 
 	if event == 'UPDATE_BINDINGS' or (event == 'PLAYER_REGEN_ENABLED' and Marker.bindingPending) then
