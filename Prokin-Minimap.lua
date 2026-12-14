@@ -3363,15 +3363,15 @@ local function EnsureOptionsWindow()
 	end)
 
 	frame.helpText = frame:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
-	frame.showRevelationAlert = CreateOptionsCheckbox(frame, 'Show Revelation proc alert', 'Show a pulsing banner in the middle of the screen, with a sound, when your Revelation weapon enchant procs. It stays up to 6 seconds, or until the buff fades.')
+	frame.showRevelationAlert = CreateOptionsCheckbox(frame, 'Revelation proc sound', 'Play the raid-warning sound the moment your Revelation weapon enchant procs, in or out of combat.')
 	frame.showRevelationAlert:SetPoint('TOPLEFT', frame.enableGoldTracking, 'BOTTOMLEFT', 0, -8)
 	frame.showRevelationAlert:SetScript('OnClick', function(self)
 		ApplyOptionChange(function(db)
 			db.showRevelationAlert = self:GetChecked() and true or false
 		end)
 		local marker = _G.ProkinMinimapMarker
-		if not self:GetChecked() and marker and marker.HideRevelationBanner then
-			marker.HideRevelationBanner()
+		if marker and marker.SyncRevelationSounds then
+			marker.SyncRevelationSounds()
 		end
 	end)
 
@@ -3629,6 +3629,35 @@ local function HandleSlashCommand(message)
 				Print(string.format('Threat debug logging is %s; %d entries saved.', enabled and 'on' or 'off', count))
 			else
 				threat.Diagnose(Print)
+			end
+		end
+		return
+	end
+
+	if command == 'revelation' or command == 'rev' then
+		local marker = _G.ProkinMinimapMarker
+		if marker and marker.DiagnoseRevelation then
+			local action = string.lower(remainder or '')
+			if action == 'debug on' and type(ProkinMinimapDB) == 'table' then
+				ProkinMinimapDB.revelationDebug = true
+				Print('Revelation debug logging enabled. Wait for a proc, then /reload and send the SavedVariables file, or use /pkm revelation debug log.')
+			elseif action == 'debug off' and type(ProkinMinimapDB) == 'table' then
+				ProkinMinimapDB.revelationDebug = nil
+				Print('Revelation debug logging disabled; saved entries were kept.')
+			elseif action == 'debug clear' and type(ProkinMinimapDB) == 'table' then
+				ProkinMinimapDB.revelationDebugLog = {}
+				Print('Revelation debug log cleared.')
+			elseif action == 'debug log' then
+				local log = type(ProkinMinimapDB) == 'table' and ProkinMinimapDB.revelationDebugLog
+				if type(log) ~= 'table' or #log == 0 then
+					Print('The Revelation debug log is empty.')
+				else
+					for index = math.max(1, #log - 40), #log do
+						Print(log[index])
+					end
+				end
+			else
+				marker.DiagnoseRevelation(Print)
 			end
 		end
 		return
