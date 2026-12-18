@@ -72,7 +72,7 @@ On Forever, Blizzard's native queue eye replaces the LFG proxy button, so it app
 - `/pkm resetmoon` - restore the default position of the Forever day/night icon when icon alignment is off
 - `/pkm options` - open the Prokin Minimap options window
 - `/pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset]` - configure the experimental WoW Forever Extended Target window (layout changes are out of combat)
-- `/pkm xtarget debug [on|off|status|clear]` - manage its default-on local diagnostic log; after `/reload` or logout, it is in the addon's SavedVariables text file
+- `/pkm xtarget debug [on|off|status|clear]` - manage its local diagnostic log (off by default); when on, after `/reload` or logout, it is in the addon's SavedVariables text file
 
 ### Downrank Macros (experimental)
 

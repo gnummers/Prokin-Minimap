@@ -3691,7 +3691,7 @@ local function HandleSlashCommand(message)
 			local debugAction = action:match('^debug%s*(%S*)$') or ''
 			if debugAction == 'on' then
 				extendedTarget.SetDebugEnabled(true)
-				Print('Extended Target diagnostics enabled (default).')
+				Print('Extended Target diagnostics enabled. Turn them off with /pkm xtarget debug off.')
 			elseif debugAction == 'off' then
 				extendedTarget.SetDebugEnabled(false)
 				Print('Extended Target diagnostics disabled; existing local log preserved.')
