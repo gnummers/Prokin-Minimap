@@ -6,7 +6,7 @@ ExtendedTarget.MOB_ROLES = type(ExtendedTarget.MOB_ROLES) == 'table' and Extende
 
 local INTERFACE_VERSION = select(4, GetBuildInfo()) or 0
 local IS_FOREVER = INTERFACE_VERSION >= 16000 and INTERFACE_VERSION < 20000
-local DEFAULTS = { enabled = true, debugEnabled = true, width = 260, height = 300, rowScale = 1, orientation = 'VERTICAL', locked = false, point = 'CENTER', x = 320, y = 0 }
+local DEFAULTS = { enabled = true, debugOptIn = false, width = 260, height = 300, rowScale = 1, orientation = 'VERTICAL', locked = false, point = 'CENTER', x = 320, y = 0 }
 local ROW_HEIGHT = 42
 local CARD_WIDTH = 112
 -- Secure action buttons must keep stable unit tokens and positions in combat.
@@ -94,6 +94,8 @@ local function Database()
 	if type(ProkinMinimapDB) ~= 'table' then ProkinMinimapDB = {} end
 	local db = ProkinMinimapDB.extendedTarget
 	if type(db) ~= 'table' then db = {}; ProkinMinimapDB.extendedTarget = db end
+	-- v1.0.79 and earlier saved debugEnabled = true for everyone, so it never meant the player opted in.
+	db.debugEnabled = nil
 	for key, value in pairs(DEFAULTS) do if db[key] == nil then db[key] = value end end
 	db.width = math.max(180, math.min(600, tonumber(db.width) or DEFAULTS.width))
 	db.height = math.max(120, math.min(700, tonumber(db.height) or DEFAULTS.height))
@@ -189,7 +191,7 @@ end
 
 local function AppendDebugSample(records)
 	local db = Database()
-	if db.debugEnabled == false then return end
+	if db.debugOptIn ~= true then return end
 	local now = GetTime()
 	if now - lastDebugSample < DEBUG_SAMPLE_INTERVAL then return end
 	lastDebugSample = now
@@ -238,7 +240,7 @@ end
 
 local function AppendClickDebug(row, button)
 	local db = Database()
-	if db.enabled == false or db.debugEnabled == false then return end
+	if db.enabled == false or db.debugOptIn ~= true then return end
 	local unit = row.secureUnitToken
 	local exists, existsState = Read(UnitExists, unit)
 	local targetMatch, targetState = Read(UnitIsUnit, unit, 'target')
@@ -276,7 +278,7 @@ end
 
 local function AppendDelayedTargetChangeDebug(row, targetCountAtPress, clickSequence)
 	local db = Database()
-	if db.enabled == false or db.debugEnabled == false then return end
+	if db.enabled == false or db.debugOptIn ~= true then return end
 	local unit = row.secureUnitToken
 	local targetMatch, targetState = Read(UnitIsUnit, unit, 'target')
 	local combat, combatState = Read(InCombatLockdown)
@@ -737,15 +739,15 @@ end
 
 function ExtendedTarget.SetDebugEnabled(enabled)
 	local db = Database()
-	db.debugEnabled = enabled == true
-	if db.debugEnabled then lastDebugSample = 0 end
-	return db.debugEnabled
+	db.debugOptIn = enabled == true
+	if db.debugOptIn then lastDebugSample = 0 end
+	return db.debugOptIn
 end
 
 function ExtendedTarget.GetDebugStatus()
 	local db = Database()
 	local data = DebugData()
-	return db.debugEnabled ~= false, data.lineCount + (data.clickLineCount or 0), data.clickUpdatedAt or data.updatedAt
+	return db.debugOptIn == true, data.lineCount + (data.clickLineCount or 0), data.clickUpdatedAt or data.updatedAt
 end
 
 function ExtendedTarget.ClearDebugLog()

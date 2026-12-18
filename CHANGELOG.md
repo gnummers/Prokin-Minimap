@@ -1,3 +1,6 @@
+## v1.0.80
+- All debug logging is now off unless you turn it on. Extended Target diagnostics used to record by default; they now need `/pkm xtarget debug on`, and updating turns them off for everyone. Logs already saved are kept until you run `/pkm xtarget debug clear`.
+
 ## v1.0.79
 - The Revelation proc now plays the raid-warning sound the instant the buff lands, even in combat. WoW Forever hides buffs from addons during combat, so the game itself now plays the sound (`C_UnitAuras.AddAuraSound`).
 - Removed the Revelation banner. The option is now "Revelation proc sound".
