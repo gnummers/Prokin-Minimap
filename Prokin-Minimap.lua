@@ -2381,6 +2381,24 @@ local function ApplySocialButtonLayout()
 	end
 end
 
+-- Collector addons such as MinimapButtonButton move addon icons into a tray of their own, and
+-- those icons become visible whenever the tray opens. They are no longer on the minimap border,
+-- so they must not take a slot or be resized. LibDBIcon always starts its icons on the Minimap,
+-- so one that has left it was collected; standalone icons may have had another parent all along.
+local function IsButtonCollected(button, startsOnMinimap)
+	local tray = _G.MinimapButtonButtonButton
+	local parent = button:GetParent()
+	while parent do
+		if parent == Minimap then
+			return false
+		elseif parent == tray then
+			return true
+		end
+		parent = parent:GetParent()
+	end
+	return startsOnMinimap == true
+end
+
 local function ApplyAddonButtonLayout()
 	if not Minimap or not IsAddonButtonAlignmentEnabled() then
 		return
@@ -2394,7 +2412,7 @@ local function ApplyAddonButtonLayout()
 	local libDBIcon = _G.LibStub and _G.LibStub('LibDBIcon-1.0', true)
 	if libDBIcon and type(libDBIcon.objects) == 'table' then
 		for name, button in pairs(libDBIcon.objects) do
-			table.insert(entries, { key = tostring(name), button = button })
+			table.insert(entries, { key = tostring(name), button = button, startsOnMinimap = true })
 		end
 	end
 
@@ -2461,7 +2479,7 @@ local function ApplyAddonButtonLayout()
 	local hoverOnly = {}
 	for _, entry in ipairs(entries) do
 		local button = entry.button
-		if button:IsVisible() then
+		if button:IsVisible() and not IsButtonCollected(button, entry.startsOnMinimap) then
 			if button.showOnMouseover then
 				table.insert(hoverOnly, entry)
 			elseif button:GetAlpha() > 0 then
