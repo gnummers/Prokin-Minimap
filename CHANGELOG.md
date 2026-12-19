@@ -1,3 +1,6 @@
+## v1.0.81
+- Fixed the minimap icons shifting into a second column when the MinimapButtonButton tray is opened. Icons collected by MinimapButtonButton or a similar addon no longer take up space on the minimap border, and Prokin no longer resizes them.
+
 ## v1.0.80
 - All debug logging is now off unless you turn it on. Extended Target diagnostics used to record by default; they now need `/pkm xtarget debug on`, and updating turns them off for everyone. Logs already saved are kept until you run `/pkm xtarget debug clear`.
 
