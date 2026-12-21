@@ -3593,7 +3593,7 @@ OpenOptionsWindow = function()
 end
 
 local function ShowHelp()
-	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat [debug on|off|status|log|clear], /pkm imp [on|off], /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
+	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat [debug on|off|status|log|clear], /pkm imp [on|off|debug], /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
 end
 
 local function HandleSlashCommand(message)
@@ -3666,6 +3666,14 @@ local function HandleSlashCommand(message)
 
 	if command == 'imp' then
 		local action = string.lower(remainder or '')
+		if action == 'debug' then
+			local petChatter = _G.ProkinMinimapPetChatter
+			if petChatter then
+				petChatter.debug = not petChatter.debug
+				Print(petChatter.debug and 'Imp debug on for this session: each NPC or pet line prints what the game sent. /pkm imp debug again to stop.' or 'Imp debug off.')
+			end
+			return
+		end
 		if action == 'on' or action == 'off' then
 			GetDatabase().hideImpChatter = action == 'on'
 			if optionsFrame and optionsFrame.hideImpChatter then
@@ -3677,7 +3685,7 @@ local function HandleSlashCommand(message)
 		if petChatter and petChatter.GetCounts then
 			seen, hidden = petChatter.GetCounts()
 		end
-		Print(string.format('Imp speech is %s. This session: %d Imp lines seen, %d hidden from chat. Use /pkm imp on|off.%s', GetDatabase().hideImpChatter ~= false and 'hidden' or 'shown', seen, hidden, (petChatter and petChatter.installed) and '' or ' The chat filter is not loaded; /reload.'))
+		Print(string.format('Imp speech is %s. This session: %d Imp lines seen, %d hidden from chat. Use /pkm imp on|off, or /pkm imp debug.%s', GetDatabase().hideImpChatter ~= false and 'hidden' or 'shown', seen, hidden, (petChatter and petChatter.installed) and '' or ' The chat filter is not loaded; /reload.'))
 		return
 	end
 
