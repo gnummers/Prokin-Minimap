@@ -1,3 +1,7 @@
+## v1.0.83
+- Fixed the Imp's Demonic lines still showing for its owner. Imp lines are now also recognised by the pet's name (your pet and your group's pets), Demonic from any warlock pet is hidden, and every NPC chat type is checked. Lines typed by players are never hidden.
+- Added `/pkm imp debug`, which prints what the game sent for each NPC or pet line this session, to trace any line that still shows.
+
 ## v1.0.82
 - Added "Hide Imp speech" (on by default). The warlock Imp's grumbling, such as "This better be the last one!" and its untranslated Demonic lines, no longer shows in chat or in speech bubbles, from your Imp or anyone else's. Turn it off in Options or with `/pkm imp off`. WoW does not let addons touch speech bubbles inside dungeons and raids, so those still show. Lines spoken during WoW Forever's chat lockdown can't be filtered. `/pkm imp` shows how many Imp lines were seen and hidden this session.
 - Fixed the README, which still described the Extended Target log as on by default.
