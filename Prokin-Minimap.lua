@@ -328,6 +328,9 @@ GetDatabase = function()
 	if type(ProkinMinimapDB.showRevelationAlert) ~= 'boolean' then
 		ProkinMinimapDB.showRevelationAlert = true
 	end
+	if type(ProkinMinimapDB.hideImpChatter) ~= 'boolean' then
+		ProkinMinimapDB.hideImpChatter = true
+	end
 	local addonButtonSpacing = math.floor((tonumber(ProkinMinimapDB.addonButtonSpacing) or ALIGNED_BUTTON.SPACING) + 0.5)
 	ProkinMinimapDB.addonButtonSpacing = math.max(ALIGNED_BUTTON.MIN_SPACING, math.min(addonButtonSpacing, ALIGNED_BUTTON.MAX_SPACING))
 	local buffFramePosition = ProkinMinimapDB.buffFramePosition
@@ -3023,6 +3026,7 @@ local function SyncOptionsWindow()
 	optionsFrame.showLoadAnnouncement:SetChecked(db.showLoadAnnouncement ~= false)
 	optionsFrame.enableGoldTracking:SetChecked(db.goldTracker and db.goldTracker.goldTrackingEnabled ~= false)
 	optionsFrame.showRevelationAlert:SetChecked(db.showRevelationAlert ~= false)
+	optionsFrame.hideImpChatter:SetChecked(db.hideImpChatter ~= false)
 	local friendMap = _G.ProkinMinimapFriendMap
 	local friendSettings = friendMap and friendMap.Settings()
 	optionsFrame.friendsOnMap:SetChecked(friendSettings and friendSettings.friends)
@@ -3393,6 +3397,14 @@ local function EnsureOptionsWindow()
 		end
 	end)
 
+	frame.hideImpChatter = CreateOptionsCheckbox(frame, 'Hide Imp speech', "Hide the warlock Imp's grumbling from chat and its speech bubbles, for every player's Imp, not just yours. Bubbles inside dungeons and raids still show.")
+	frame.hideImpChatter:SetPoint('TOPLEFT', frame.showRevelationAlert, 'BOTTOMLEFT', 0, -8)
+	frame.hideImpChatter:SetScript('OnClick', function(self)
+		ApplyOptionChange(function(db)
+			db.hideImpChatter = self:GetChecked() and true or false
+		end)
+	end)
+
 	frame.smartMarking = CreateOptionsCheckbox(frame, 'Smart dungeon marking', 'Plan raid target icons for the nearby pack. WoW Forever and combat lockdown use secure key presses; Mark Pack remains available in combat for the pack prepared before lockdown. /pkm mark has more options.')
 	-- Friends and guild on Blizzard's world map (Prokin-Minimap-FriendMap.lua).
 	local function SetFriendMapOption(key, value)
@@ -3411,7 +3423,7 @@ local function EnsureOptionsWindow()
 
 	frame.friendsOnMap = CreateOptionsCheckbox(frame, 'Friends on the world map', 'Show online friends and Battle.net friends on the world map: a badge on the zone they are in, or a dot where they stand if they share their location.')
 	frame.friendsOnMap.text:SetWidth(170)
-	frame.friendsOnMap:SetPoint('TOPLEFT', frame.showRevelationAlert, 'BOTTOMLEFT', 0, -8)
+	frame.friendsOnMap:SetPoint('TOPLEFT', frame.hideImpChatter, 'BOTTOMLEFT', 0, -8)
 	frame.friendsOnMap:SetScript('OnClick', function(self)
 		SetFriendMapOption('friends', self:GetChecked() and true or false)
 	end)
@@ -3581,7 +3593,7 @@ OpenOptionsWindow = function()
 end
 
 local function ShowHelp()
-	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat [debug on|off|status|log|clear], /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
+	Print(string.format('Current size: %dx%d. Commands: /pkm size <number>, /pkm larger [step], /pkm smaller [step], /pkm reset, /pkm zonetext <number|reset>, /pkm resetmoon, /pkm buffs [unlock|lock|reset], /pkm threat [debug on|off|status|log|clear], /pkm imp [on|off], /pkm xtarget [toggle|vertical|horizontal|scale <0.75-1.50>|lock|unlock|reset|debug [on|off|status|clear]], /pkm mark [on|off|leader|anyone|priority|ignore|clear], /pkm options, /pkm downrank [setup|auto|force|slot <n>|debug|status], /pkm ledger [character], /pkm expenses, or /pkm trackingdebug [on|off].', GetDatabase().size, GetDatabase().size))
 end
 
 local function HandleSlashCommand(message)
@@ -3649,6 +3661,23 @@ local function HandleSlashCommand(message)
 				threat.Diagnose(Print)
 			end
 		end
+		return
+	end
+
+	if command == 'imp' then
+		local action = string.lower(remainder or '')
+		if action == 'on' or action == 'off' then
+			GetDatabase().hideImpChatter = action == 'on'
+			if optionsFrame and optionsFrame.hideImpChatter then
+				optionsFrame.hideImpChatter:SetChecked(action == 'on')
+			end
+		end
+		local petChatter = _G.ProkinMinimapPetChatter
+		local seen, hidden = 0, 0
+		if petChatter and petChatter.GetCounts then
+			seen, hidden = petChatter.GetCounts()
+		end
+		Print(string.format('Imp speech is %s. This session: %d Imp lines seen, %d hidden from chat. Use /pkm imp on|off.%s', GetDatabase().hideImpChatter ~= false and 'hidden' or 'shown', seen, hidden, (petChatter and petChatter.installed) and '' or ' The chat filter is not loaded; /reload.'))
 		return
 	end
 

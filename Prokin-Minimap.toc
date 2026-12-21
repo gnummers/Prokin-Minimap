@@ -2,7 +2,7 @@
 ## Title: Prokin-Minimap
 ## Notes: Smart dungeon marking, and squares the minimap for The Burning Crusade Anniversary and World of Warcraft: Forever using the ElvUI mask method.
 ## Author: Prokin
-## Version: 1.0.81
+## Version: 1.0.82
 ## SavedVariables: ProkinMinimapDB, ProkinMinimapExtendedTargetDebug
 ## IconTexture: Interface\AddOns\Prokin-Minimap\Media\ProkinFaceIcon.png
 
@@ -16,4 +16,5 @@ Prokin-Minimap-FriendMap.lua
 Prokin-Minimap-Threat.lua
 Prokin-Minimap-ExtendedTarget.lua
 Prokin-Minimap-Downrank.lua
+Prokin-Minimap-PetChatter.lua
 Prokin-Minimap.lua
