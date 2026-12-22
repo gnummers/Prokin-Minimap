@@ -1,3 +1,7 @@
+## v1.0.84
+- Fixed the Imp's speech bubbles still showing. A bubble that appears late, once the Imp comes on screen, is now hidden too, and a hidden bubble stays hidden when the Imp goes off screen and back.
+- `/pkm imp debug` now also says whether each Imp line's speech bubble was found and hidden.
+
 ## v1.0.83
 - Fixed the Imp's Demonic lines still showing for its owner. Imp lines are now also recognised by the pet's name (your pet and your group's pets), Demonic from any warlock pet is hidden, and every NPC chat type is checked. Lines typed by players are never hidden.
 - Added `/pkm imp debug`, which prints what the game sent for each NPC or pet line this session, to trace any line that still shows.
