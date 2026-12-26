@@ -160,28 +160,60 @@ function PetChatter.DebugLine(event, author, guid, languageID, isImp)
 	end
 end
 
--- Speech bubbles. The bubble holds the same text as its chat line, but the engine may build it a
--- moment later, or only once the Imp comes on screen, and hides and re-shows it as the Imp goes
--- off screen and back. So for a while after an Imp line any bubble showing that text is made
--- invisible, and it stays invisible while hidden. WoW reuses bubbles for other speakers, so one
--- is made visible again when it comes back showing other text. Bubbles inside instances are
--- forbidden to addons and still show.
+-- Speech bubbles. The engine builds the bubble when the line arrives, or only once the Imp comes
+-- on screen, and hides and re-shows it as the Imp goes off screen and back. A bubble is the
+-- Imp's when it shows that line's text or, when the game won't let addons read a bubble's text,
+-- when it appears just after the line. It is made invisible and kept that way while it lasts.
+-- WoW reuses bubbles for other speakers, so one is made visible again when it comes back with
+-- other text, or long after its line. Bubbles inside instances are forbidden to addons.
 PetChatter.BUBBLE_WATCH = 10     -- seconds an Imp line's bubble may still turn up
+PetChatter.UNREAD_WINDOW = 0.75  -- seconds after a line in which an unreadable new bubble is the Imp's
+PetChatter.BUBBLE_LIFE = 8       -- seconds a hidden bubble whose text can't be read stays hidden
 PetChatter.RESHOW_WATCH = 0.5    -- seconds to look at a bubble after the engine shows it again
-local pendingBubbles = {}        -- text -> time to stop looking for it
-local hiddenBubbles = {}         -- outer bubble frame -> { frame made invisible, text, re-shown }
+PetChatter.LOG_MAX = 400
+local pendingLines = {}          -- { text or false, at, stopAt, claimed }
+local hiddenBubbles = {}         -- outer bubble frame -> { holder, text or false, hiddenAt, reshown }
 local hookedBubbles = setmetatable({}, { __mode = 'k' })
-local rescanUntil = 0
+local shownBefore = setmetatable({}, { __mode = 'k' })   -- bubble -> was shown at the last scan
+local justShown = setmetatable({}, { __mode = 'k' })     -- bubble -> its OnShow fired since the last scan
+local logSigs = setmetatable({}, { __mode = 'k' })
+local rescanUntil, logUntil = 0, 0
 local bubbleWatcher
 
 local function Trim(text)
 	return text:match('^%s*(.-)%s*$')
 end
 
--- Returns the frame to hide and the font string with the bubble's text. Guarded: a bubble can
--- turn forbidden on a zone change, and touching a forbidden frame raises.
+local function ListBubbles(includeForbidden)
+	if not (C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles) then
+		return false
+	end
+	return pcall(C_ChatBubbles.GetAllChatBubbles, includeForbidden)
+end
+
+-- Saved with /pkm imp debug on, readable in SavedVariables after /reload or logout.
+function PetChatter.Log(text)
+	if not PetChatter.debug or type(ProkinMinimapDB) ~= 'table' then
+		return
+	end
+	local log = ProkinMinimapDB.impBubbleLog
+	if type(log) ~= 'table' then
+		log = {}
+		ProkinMinimapDB.impBubbleLog = log
+	end
+	log[#log + 1] = string.format('%.2f %s', GetTime(), text)
+	while #log > PetChatter.LOG_MAX do
+		table.remove(log, 1)
+	end
+end
+
+-- Returns the frame drawing the balloon and its font string. Guarded: a bubble can turn
+-- forbidden on a zone change, and touching a forbidden frame raises.
 local function GetBubbleParts(bubble)
 	local ok, holder, fontString = pcall(function()
+		if bubble.IsForbidden and bubble:IsForbidden() then
+			return nil
+		end
 		local child = bubble:GetChildren()
 		if child and child.String then
 			return child, child.String
@@ -197,15 +229,31 @@ local function GetBubbleParts(bubble)
 	end
 end
 
+-- Returns the text, or false when the game hides it from addons, or nil when there is none.
 local function GetBubbleText(fontString)
+	if not fontString then
+		return nil
+	end
 	local ok, text = pcall(fontString.GetText, fontString)
-	if ok and type(text) == 'string' and not IsSecret(text) then
+	if not ok or IsSecret(text) then
+		return false
+	end
+	if type(text) == 'string' and text ~= '' then
 		return text
 	end
+	return nil
 end
 
-local function SetBubbleAlpha(frame, alpha)
-	pcall(frame.SetAlpha, frame, alpha)
+local function SetHidden(holder, hidden)
+	pcall(holder.SetAlpha, holder, hidden and 0 or 1)
+end
+
+local function GetAlpha(frame)
+	local ok, alpha = pcall(frame.GetAlpha, frame)
+	if ok and type(alpha) == 'number' and not IsSecret(alpha) then
+		return string.format('%.2f', alpha)
+	end
+	return '?'
 end
 
 local function IsBubbleShown(bubble)
@@ -213,27 +261,37 @@ local function IsBubbleShown(bubble)
 	return ok and shown == true
 end
 
--- True when the bubble's text is a recent Imp line; the bubble may pad or wrap it.
-local function IsPendingText(text)
-	if not text or text == '' then
-		return false
+-- The pending line whose text the bubble shows; the bubble may pad or wrap it.
+local function FindLineByText(text)
+	if not text then
+		return nil
 	end
-	if pendingBubbles[text] or pendingBubbles[Trim(text)] then
-		return true
-	end
-	for pending in pairs(pendingBubbles) do
-		if #pending >= 8 and text:find(pending, 1, true) then
-			return true
+	local trimmed = Trim(text)
+	for _, line in ipairs(pendingLines) do
+		if line[1] and (line[1] == trimmed or (#line[1] >= 8 and text:find(line[1], 1, true))) then
+			return line
 		end
 	end
-	return false
+end
+
+-- For a bubble whose text can't be read: the newest line not yet given a bubble, if recent.
+local function FindLineByTime(now)
+	for i = #pendingLines, 1, -1 do
+		local line = pendingLines[i]
+		if not line[4] and now - line[2] <= PetChatter.UNREAD_WINDOW then
+			return line
+		end
+	end
 end
 
 -- The engine shows a bubble again when its speaker comes back on screen, or for a new speaker.
 local function OnBubbleShow(bubble)
+	justShown[bubble] = true
 	local info = hiddenBubbles[bubble]
 	if info then
-		info[3] = true
+		info[4] = true
+		-- Hidden again at once, before it draws, when it is still the Imp's.
+		SetHidden(info[1], true)
 	end
 	rescanUntil = GetTime() + PetChatter.RESHOW_WATCH
 	if bubbleWatcher then
@@ -251,100 +309,289 @@ end
 
 function PetChatter.RestoreBubbles()
 	for bubble, info in pairs(hiddenBubbles) do
-		SetBubbleAlpha(info[1], 1)
+		SetHidden(info[1], false)
 		hiddenBubbles[bubble] = nil
 	end
 end
 
+local function Describe(text)
+	if text == false then
+		return '(hidden by the game)'
+	end
+	return text and ('"' .. text .. '"') or '(none)'
+end
+
+local function LogBubble(index, bubble, holder, text, shown, note)
+	if not PetChatter.debug then
+		return
+	end
+	local sig = string.format('bubble %d: shown %s, text %s, alpha %s/%s%s', index, tostring(shown), Describe(text),
+		GetAlpha(bubble), holder and GetAlpha(holder) or '-', note or '')
+	if note or logSigs[bubble] ~= sig then
+		logSigs[bubble] = sig
+		PetChatter.Log(sig)
+	end
+end
+
+local function HideBubble(bubble, holder, text, now, how)
+	SetHidden(holder, true)
+	hiddenBubbles[bubble] = { holder, text, now, false }
+	PetChatter.bubblesHidden = (PetChatter.bubblesHidden or 0) + 1
+	if PetChatter.debug and DEFAULT_CHAT_FRAME then
+		DEFAULT_CHAT_FRAME:AddMessage('|cff33ff99Prokin Imp debug:|r speech bubble hidden (' .. how .. ')')
+	end
+	return ' -> hidden (' .. how .. ')'
+end
+
+-- Inside dungeons and raids bubbles are forbidden to addons, so the only way to stop the Imp's
+-- is WoW's own chatBubbles setting (say, yell and NPC bubbles). After an Imp line there, it is
+-- turned off for a few seconds and then put back as it was. Party and raid chat bubbles have
+-- settings of their own and are not touched. A flag in the saved settings puts it back at the
+-- next login should the game close while it is off.
+PetChatter.INSTANCE_MUTE = 7     -- seconds chatBubbles stays off after an Imp line in an instance
+local muteUntil = 0
+local lastForbidden
+
+local function GetBubblesCVar()
+	if C_CVar and C_CVar.GetCVar then
+		return C_CVar.GetCVar('chatBubbles')
+	end
+	return GetCVar and GetCVar('chatBubbles')
+end
+
+local function SetBubblesCVar(value)
+	if C_CVar and C_CVar.SetCVar then
+		return pcall(C_CVar.SetCVar, 'chatBubbles', value)
+	end
+	return pcall(SetCVar, 'chatBubbles', value)
+end
+
+local function IsInstanced()
+	local inInstance, kind = IsInInstance and IsInInstance()
+	return inInstance and kind ~= 'none'
+end
+
+function PetChatter.UnmuteBubbles(why)
+	local db = type(ProkinMinimapDB) == 'table' and ProkinMinimapDB
+	if not (db and db.impMutedBubbles) then
+		return
+	end
+	if GetBubblesCVar() == '0' then
+		local ok = SetBubblesCVar(db.impMutedBubbles)
+		PetChatter.Log(string.format('chatBubbles put back to %s (%s)%s', tostring(db.impMutedBubbles), why, ok and '' or ', failed'))
+	end
+	db.impMutedBubbles = nil
+	muteUntil = 0
+end
+
+function PetChatter.MuteBubbles(now)
+	if not IsInstanced() or type(ProkinMinimapDB) ~= 'table' then
+		return
+	end
+	muteUntil = now + PetChatter.INSTANCE_MUTE
+	if ProkinMinimapDB.impMutedBubbles then
+		return                       -- already off; just kept off longer
+	end
+	local current = GetBubblesCVar()
+	if current == '0' or current == nil then
+		return                       -- the player has them off already
+	end
+	ProkinMinimapDB.impMutedBubbles = current
+	if PetChatter.debug then
+		logUntil = math.max(logUntil, now + PetChatter.INSTANCE_MUTE + 1)
+	end
+	local ok, err = SetBubblesCVar('0')
+	PetChatter.Log(string.format('chatBubbles turned off for %ds: %s, now %s', PetChatter.INSTANCE_MUTE,
+		ok and 'ok' or ('failed: ' .. tostring(err)), tostring(GetBubblesCVar())))
+	if not ok then
+		ProkinMinimapDB.impMutedBubbles = nil
+		muteUntil = 0
+	end
+end
+
+local function LogForbidden()
+	if not PetChatter.debug then
+		return
+	end
+	local ok, all = ListBubbles(true)
+	local count = ok and type(all) == 'table' and #all or '?'
+	if count ~= lastForbidden then
+		lastForbidden = count
+		PetChatter.Log('bubbles including forbidden: ' .. tostring(count) .. ', chatBubbles ' .. tostring(GetBubblesCVar()))
+	end
+end
+
 function PetChatter.ScanBubbles(now)
-	for text, stopAt in pairs(pendingBubbles) do
-		if now > stopAt then
-			pendingBubbles[text] = nil
+	for i = #pendingLines, 1, -1 do
+		if now > pendingLines[i][3] then
+			table.remove(pendingLines, i)
 		end
+	end
+	if muteUntil > 0 and (now > muteUntil or not PetChatter.IsEnabled()) then
+		PetChatter.UnmuteBubbles('time up')
+	end
+	if now < logUntil then
+		LogForbidden()
 	end
 	if not PetChatter.IsEnabled() then
 		PetChatter.RestoreBubbles()
 		return false
 	end
-	local list = C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles and C_ChatBubbles.GetAllChatBubbles()
-	for _, bubble in pairs(type(list) == 'table' and list or {}) do
+	local ok, list = ListBubbles()
+	if not ok or type(list) ~= 'table' then
+		list = {}
+	end
+	local anyHiddenShown = false
+	for index, bubble in ipairs(list) do
 		HookBubble(bubble)
-		local frame, fontString = GetBubbleParts(bubble)
-		local text = fontString and GetBubbleText(fontString)
+		local holder, fontString = GetBubbleParts(bubble)
+		local text = GetBubbleText(fontString)
+		local shown = IsBubbleShown(bubble)
+		local isNew = shown and (justShown[bubble] or not shownBefore[bubble])
+		justShown[bubble] = nil
+		shownBefore[bubble] = shown
 		local info = hiddenBubbles[bubble]
+		local note
 		if info then
-			-- Back with other text, or re-shown once its line is long gone: someone else's now.
-			if text and text ~= info[2] and not IsPendingText(text) then
-				SetBubbleAlpha(info[1], 1)
-				hiddenBubbles[bubble] = nil
-			elseif info[3] and IsBubbleShown(bubble) and not IsPendingText(info[2]) then
-				SetBubbleAlpha(info[1], 1)
-				hiddenBubbles[bubble] = nil
-			else
-				SetBubbleAlpha(info[1], 0)
+			local someoneElse
+			if text and info[2] and text ~= info[2] and not FindLineByText(text) then
+				someoneElse = true          -- reused, showing other text
+			elseif info[4] and shown and isNew and ((info[2] and not FindLineByText(info[2])) or (not info[2] and now - info[3] > PetChatter.BUBBLE_LIFE)) then
+				someoneElse = true          -- re-shown long after its line
 			end
-		elseif frame and text and IsBubbleShown(bubble) and IsPendingText(text) then
-			SetBubbleAlpha(frame, 0)
-			hiddenBubbles[bubble] = { frame, text, false }
-			PetChatter.bubblesHidden = (PetChatter.bubblesHidden or 0) + 1
-			if PetChatter.debug and DEFAULT_CHAT_FRAME then
-				DEFAULT_CHAT_FRAME:AddMessage('|cff33ff99Prokin Imp debug:|r speech bubble hidden')
+			if someoneElse then
+				SetHidden(info[1], false)
+				hiddenBubbles[bubble] = nil
+				note = ' -> visible again'
+			else
+				SetHidden(info[1], true)
+				anyHiddenShown = anyHiddenShown or shown
+			end
+		elseif holder and shown then
+			local line = FindLineByText(text)
+			if line then
+				line[4] = true
+				note = HideBubble(bubble, holder, text, now, 'text')
+			elseif text == false and isNew then
+				line = FindLineByTime(now)
+				if line then
+					line[4] = true
+					note = HideBubble(bubble, holder, false, now, 'timing')
+				end
 			end
 		end
+		if now < logUntil or note then
+			LogBubble(index, bubble, holder, text, shown, note)
+		end
 	end
-	return next(pendingBubbles) ~= nil or now < rescanUntil
+	return #pendingLines > 0 or now < rescanUntil or now < logUntil or muteUntil > 0
 end
 
 bubbleWatcher = CreateFrame('Frame')
 bubbleWatcher:Hide()
 bubbleWatcher:SetScript('OnUpdate', function(self)
 	local ok, busy = pcall(PetChatter.ScanBubbles, GetTime())
+	if not ok then
+		PetChatter.Log('bubble scan error: ' .. tostring(busy))
+	end
 	if not ok or not busy then
 		self:Hide()
 	end
 end)
 
--- /pkm imp debug: a second after an Imp line, says whether its bubble was found.
-local function DebugBubble(text)
-	if not (C_Timer and C_Timer.After) then
+-- Once a second, notes which bubbles are standing and hooks new ones, so a bubble seen for the
+-- first time just after an Imp line is one that has only just appeared.
+local function NoteStandingBubbles()
+	if bubbleWatcher:IsShown() then
+		return                       -- the scan keeps this up to date while it runs
+	end
+	local ok, list = ListBubbles()
+	if ok and type(list) == 'table' then
+		for _, bubble in ipairs(list) do
+			HookBubble(bubble)
+			shownBefore[bubble] = IsBubbleShown(bubble)
+		end
+	end
+end
+if C_Timer and C_Timer.NewTicker and C_ChatBubbles and C_ChatBubbles.GetAllChatBubbles then
+	C_Timer.NewTicker(1, function()
+		if PetChatter.IsEnabled() then
+			pcall(NoteStandingBubbles)
+		end
+	end)
+end
+
+local function LogLine(event, text)
+	if not PetChatter.debug then
 		return
 	end
-	local before = PetChatter.bubblesHidden or 0
-	C_Timer.After(1, function()
-		if (PetChatter.bubblesHidden or 0) > before or not DEFAULT_CHAT_FRAME then
-			return
-		end
-		local ok, all = pcall(C_ChatBubbles.GetAllChatBubbles, true)
-		local open = C_ChatBubbles.GetAllChatBubbles()
-		local inInstance = IsInInstance and IsInInstance()
-		DEFAULT_CHAT_FRAME:AddMessage(string.format('|cff33ff99Prokin Imp debug:|r no speech bubble found for "%s" yet (%d open bubbles, %s forbidden, in instance: %s)',
-			text, type(open) == 'table' and #open or 0, ok and type(all) == 'table' and type(open) == 'table' and tostring(#all - #open) or '?',
-			inInstance and 'yes' or 'no'))
-	end)
+	local okAll, all = ListBubbles(true)
+	local okOpen, open = ListBubbles()
+	local inInstance = IsInInstance and IsInInstance()
+	PetChatter.Log(string.format('Imp line %s %s: %s open bubbles, %s including forbidden, in instance %s, chatBubbles %s',
+		event, Describe(text), okOpen and type(open) == 'table' and #open or '?', okAll and type(all) == 'table' and #all or '?',
+		inInstance and 'yes' or 'no', GetCVar and tostring(GetCVar('chatBubbles')) or '?'))
+	logUntil = GetTime() + 3
+end
+
+-- /pkm imp test: the next line you /say is treated as an Imp line, to test bubbles without an Imp.
+function PetChatter.StartTest()
+	PetChatter.testUntil = GetTime() + 60
 end
 
 -- Watches the event itself, so bubbles go even when no chat window shows NPC speech.
 for _, event in ipairs(PetChatter.EVENTS) do
 	bubbleWatcher:RegisterEvent(event)
 end
+bubbleWatcher:RegisterEvent('PLAYER_LEAVING_WORLD')
+bubbleWatcher:RegisterEvent('PLAYER_LOGOUT')
+bubbleWatcher:RegisterEvent('PLAYER_ENTERING_WORLD')
 bubbleWatcher:SetScript('OnEvent', function(self, event, message, author, _, _, _, _, _, _, _, languageID, lineID, guid)
+	if event == 'PLAYER_ENTERING_WORLD' or event == 'PLAYER_LOGOUT' then
+		PetChatter.UnmuteBubbles(event == 'PLAYER_LOGOUT' and 'logout' or 'left over from last session')
+		if event == 'PLAYER_LOGOUT' then
+			PetChatter.RestoreBubbles()
+		end
+		return
+	end
+	if event == 'PLAYER_LEAVING_WORLD' then
+		PetChatter.UnmuteBubbles('zone change')
+		-- Bubbles can turn forbidden in the next zone, where they could no longer be restored.
+		PetChatter.RestoreBubbles()
+		wipe(pendingLines)
+		return
+	end
 	local isImp = PetChatter.IsImpLine(message, guid, languageID, author)
+	local isTest = false
+	if not isImp and event == 'CHAT_MSG_SAY' and (PetChatter.testUntil or 0) > GetTime() and GetCreatureID(guid) == 'Player'
+		and UnitGUID and not IsSecret(guid) and guid == UnitGUID('player') then
+		isTest, PetChatter.testUntil = true, nil
+		if DEFAULT_CHAT_FRAME then
+			DEFAULT_CHAT_FRAME:AddMessage('|cff33ff99Prokin Imp test:|r your line is treated as an Imp line; its bubble should vanish.')
+		end
+	end
 	if PetChatter.debug then
 		PetChatter.DebugLine(event, author, guid, languageID, isImp)
 	end
-	if not PetChatter.IsEnabled() or not isImp then
+	if not PetChatter.IsEnabled() or not (isImp or isTest) then
 		return
 	end
-	if type(lineID) == 'number' then
+	if isImp and type(lineID) == 'number' then
 		seenLines[lineID] = true
 	end
-	if type(message) == 'string' and not IsSecret(message) and Trim(message) ~= '' then
-		pendingBubbles[Trim(message)] = GetTime() + PetChatter.BUBBLE_WATCH
-		self:Show()
-		if PetChatter.debug then
-			DebugBubble(Trim(message))
-		end
+	local text = type(message) == 'string' and not IsSecret(message) and Trim(message) or false
+	if text == '' then
+		text = false
 	end
+	local now = GetTime()
+	pendingLines[#pendingLines + 1] = { text, now, now + PetChatter.BUBBLE_WATCH, false }
+	LogLine(event, text)
+	lastForbidden = nil
+	PetChatter.MuteBubbles(now)
+	LogForbidden()
+	self:Show()
+	-- The bubble may already exist, built in the same frame as its line.
+	pcall(PetChatter.ScanBubbles, now)
 end)
 
 -- Forever moved the filter API to ChatFrameUtil; TBC keeps the old global.

@@ -1,3 +1,8 @@
+## v1.0.85
+- Imp speech bubbles in dungeons and raids: WoW doesn't let addons touch bubbles there, so after an Imp line Prokin Minimap turns off WoW's say and NPC speech bubbles for 7 seconds, then turns them back on. Party and raid chat bubbles aren't affected, and the setting is always restored on zone change, logout or the next login.
+- In the open world, an Imp bubble whose text the game hides from addons is now matched by timing, so it's hidden too.
+- Added `/pkm imp test`: the next line you /say is treated as an Imp line, to check bubble hiding without an Imp. `/pkm imp debug` now also saves a speech bubble log in SavedVariables.
+
 ## v1.0.84
 - Fixed the Imp's speech bubbles still showing. A bubble that appears late, once the Imp comes on screen, is now hidden too, and a hidden bubble stays hidden when the Imp goes off screen and back.
 - `/pkm imp debug` now also says whether each Imp line's speech bubble was found and hidden.
