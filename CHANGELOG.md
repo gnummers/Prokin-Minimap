@@ -1,3 +1,8 @@
+## v1.0.86
+- Auction House upgrade scan: fixed the results for each slot changing over and over after a scan, and the high CPU use that came with it. The scan now only re-scores when an item it was still waiting for loads, never after the Auction House is closed, and only once per second at most.
+- Random-stat items ("of the Bear", "of the Owl") are now listed separately with their own price and scored with their real stats. Any the scan can't identify are skipped and counted in the status line instead of being scored wrong.
+- The "Loading N item(s)..." count in the scan status now stays up to date.
+
 ## v1.0.85
 - Imp speech bubbles in dungeons and raids: WoW doesn't let addons touch bubbles there, so after an Imp line Prokin Minimap turns off WoW's say and NPC speech bubbles for 7 seconds, then turns them back on. Party and raid chat bubbles aren't affected, and the setting is always restored on zone change, logout or the next login.
 - In the open world, an Imp bubble whose text the game hides from addons is now matched by timing, so it's hidden too.
