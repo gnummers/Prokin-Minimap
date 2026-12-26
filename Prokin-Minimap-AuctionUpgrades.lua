@@ -20,6 +20,8 @@ local PANEL_TITLE = 'Prokin Minimap - Auction House Upgrades (experimental)'
 local SCAN_TIMEOUT = 20
 local ROW_HEIGHT = 24
 local REANALYZE_DELAY = 1
+-- Seconds Show waits for a listing to load before searching for the item by name
+local SHOW_WAIT = 3
 local MAX_LEVEL = 60
 
 local SOURCE_PAWN = 'pawn'
@@ -1012,26 +1014,51 @@ end
 -- Panel UI
 ---------------------------------------------------------------------------
 
-local function ShowAuction(candidate)
+-- Show click waiting for the listing's item key info: { candidate, itemID }
+local pendingShow
+
+-- Opens Blizzard's buy view for the listing, the purchase is confirmed there by the player.
+-- Blizzard's SelectBrowseResult errors when the listing's item key info is not loaded yet, so
+-- that is loaded first; allowWait false (or no listing) searches for the item by name instead.
+local function ShowAuction(candidate, allowWait)
 	local frame = _G.AuctionHouseFrame
+	pendingShow = nil
 	if not (candidate and frame and frame:IsShown()) then
 		return
 	end
 
-	-- Opens Blizzard's buy view for the listing, the purchase is confirmed there by the player
-	if candidate.browseResult and frame.SelectBrowseResult then
-		frame:SelectBrowseResult(candidate.browseResult)
-	elseif frame.SearchBar and frame.SearchBar.SearchBox and candidate.name then
+	local shown = false
+	local browseResult = candidate.browseResult
+	if browseResult and browseResult.itemKey and frame.SelectBrowseResult then
+		local keyInfo
+		if C_AuctionHouse.GetItemKeyInfo then
+			-- Asking also starts loading it; ITEM_KEY_ITEM_INFO_RECEIVED follows
+			local ok, info = pcall(C_AuctionHouse.GetItemKeyInfo, browseResult.itemKey)
+			keyInfo = ok and info or nil
+		end
+		if not keyInfo and allowWait ~= false then
+			local request = { candidate = candidate, itemID = browseResult.itemKey.itemID }
+			pendingShow = request
+			C_Timer.After(SHOW_WAIT, function()
+				if pendingShow == request then
+					ShowAuction(candidate, false)
+				end
+			end)
+			return
+		end
+		shown = keyInfo ~= nil and pcall(frame.SelectBrowseResult, frame, browseResult)
+	end
+
+	if not shown and frame.SearchBar and frame.SearchBar.SearchBox and candidate.name then
 		if _G.AuctionHouseFrameDisplayMode then
 			frame:SetDisplayMode(_G.AuctionHouseFrameDisplayMode.Buy)
 		end
 		frame.SearchBar.SearchBox:SetText(candidate.name)
 		frame.SearchBar:StartSearch()
-	else
-		return
+		shown = true
 	end
 
-	if frame.Tabs and frame.numTabs then
+	if shown and frame.Tabs and frame.numTabs then
 		PanelTemplates_SetTab(frame, 1)
 	end
 end
@@ -1124,6 +1151,10 @@ local function CreateRow(parent, index)
 end
 
 local function SetRow(row, slotLabel, candidate, tag)
+	-- Start loading the listing now, so Show can open it straight away
+	if row.candidate ~= candidate and candidate.browseResult and candidate.browseResult.itemKey and C_AuctionHouse.GetItemKeyInfo then
+		pcall(C_AuctionHouse.GetItemKeyInfo, candidate.browseResult.itemKey)
+	end
 	row.candidate = candidate
 	row.Slot:SetText(slotLabel)
 	row.Icon:SetTexture(candidate.icon)
@@ -1740,6 +1771,7 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 		if scan.active then
 			FinishScan(true)
 		end
+		pendingShow = nil
 		-- Stop reacting to item loads; the panel catches up when it is shown again
 		if next(scan.pending) then
 			scan.needsAnalyze = true
@@ -1770,6 +1802,11 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 	end
 
 	-- Only items the last analysis was waiting for: other addons and tooltips load items all the time
+	if event == 'ITEM_KEY_ITEM_INFO_RECEIVED' and pendingShow and pendingShow.itemID == arg1 then
+		-- The listing a Show click was waiting for has loaded
+		ShowAuction(pendingShow.candidate, false)
+	end
+
 	if event == 'GET_ITEM_INFO_RECEIVED' or event == 'ITEM_KEY_ITEM_INFO_RECEIVED' then
 		if arg1 and scan.pending[arg1] then
 			scan.pending[arg1] = nil
