@@ -1,3 +1,8 @@
+## v1.0.89
+- Auction House upgrade scan: scoring now finishes in seconds instead of minutes. Random-stat items still waiting on the game are set aside until their data arrives instead of being retried every frame, and gear your class can't wear or isn't the right level for is ruled out before any costly lookup.
+- Leaving the Prokin tab to buy an item and coming back no longer re-scores the scan. Unfinished scoring carries on while you're on other Auction House tabs, and equipping an item updates the gains right away.
+- The scan status now shows "Scoring" and "Loading" separately, and a new scan started soon after another no longer gets stuck on "Loading".
+
 ## v1.0.88
 - Auction House upgrade scan: fixed the scan never finishing and the high CPU use after it. Random-stat items kept being asked for again on every pass; now each item is requested once, items that never load are skipped after a few answers or 30 seconds, and each listing is scored only once.
 - Random-stat items ("of the Owl", "of the Bear") are now scored with their real stats, using the item link the game gives for each listing, so far fewer are skipped and more upgrades are found.
