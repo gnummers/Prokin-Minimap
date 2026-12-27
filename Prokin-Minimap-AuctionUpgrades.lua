@@ -22,6 +22,10 @@ local ROW_HEIGHT = 24
 local REANALYZE_DELAY = 1
 -- Seconds Show waits for a listing to load before searching for the item by name
 local SHOW_WAIT = 3
+-- Seconds a listing may stay loading before it is skipped
+local LOAD_TIMEOUT = 30
+-- Milliseconds of item work per frame, so a large scan does not freeze the game
+local FRAME_BUDGET = 10
 local MAX_LEVEL = 60
 
 local SOURCE_PAWN = 'pawn'
@@ -169,6 +173,9 @@ local scan = {
 	-- Item IDs already requested from the server this scan, and ones the server could not load
 	requested = {},
 	failed = {},
+	-- Server answers per item ID, and listings per item ID (one per random suffix)
+	answers = {},
+	listings = {},
 	-- Random-suffix listings that could not be scored in the last analysis
 	unscored = 0,
 }
@@ -684,9 +691,10 @@ end
 
 local RefreshPanel
 local SetStatus
+local ReanalyzeNow
 
--- Marks the item as still loading and asks the server for it, once per scan
-local function MarkPending(itemID)
+-- Asks the server for the item, once per scan
+local function RequestItem(itemID)
 	scan.pending[itemID] = true
 	if scan.requested[itemID] then
 		return
@@ -706,7 +714,175 @@ local function GetListingName(itemKey)
 	return ok and type(info) == 'table' and info.itemName or nil
 end
 
--- Scores every listing of the last scan. Returns the number of items still loading.
+local function IsLinkFor(link, itemID)
+	return type(link) == 'string' and not IsSecret(link) and link:find('|Hitem:', 1, true) ~= nil
+		and GetItemInfoInstantCompat(link) == itemID
+end
+
+local scanTooltip
+local function GetScanTooltip()
+	if not scanTooltip then
+		scanTooltip = CreateFrame('GameTooltip', 'ProkinMinimapAuctionScanTooltip', nil, 'GameTooltipTemplate')
+	end
+	scanTooltip:SetOwner(_G.WorldFrame or UIParent, 'ANCHOR_NONE')
+	return scanTooltip
+end
+
+-- The real item link of a random-suffix listing, read from the game the way Auctionator does.
+-- Returns nil while it is loading, or nil, true when the listing cannot be identified.
+local function GetListingLink(entry)
+	local itemKey = entry.itemKey
+	local itemID, itemLevel, itemSuffix = entry.itemID, itemKey.itemLevel or 0, itemKey.itemSuffix or 0
+	local canRead = false
+
+	if C_TooltipInfo and C_TooltipInfo.GetItemKey then
+		canRead = true
+		local ok, info = pcall(C_TooltipInfo.GetItemKey, itemID, itemLevel, itemSuffix)
+		local link = ok and type(info) == 'table' and info.hyperlink or nil
+		if IsLinkFor(link, itemID) then
+			return link
+		end
+	end
+	if GameTooltip and GameTooltip.SetItemKey then
+		canRead = true
+		local tip = GetScanTooltip()
+		if pcall(tip.SetItemKey, tip, itemID, itemLevel, itemSuffix) then
+			local _, link = tip:GetItem()
+			tip:Hide()
+			if IsLinkFor(link, itemID) then
+				return link
+			end
+		end
+	end
+
+	-- Last resort: build the link from the suffix, trusted only when its name matches the listing's
+	local built = string.format('item:%d::::::%d', itemID, itemSuffix)
+	local builtName, builtLink = GetItemInfoCompat(built)
+	local listingName = GetListingName(itemKey)
+	if builtName and listingName then
+		if builtName == listingName then
+			return builtLink or built
+		end
+		if not canRead then
+			return nil, true
+		end
+	elseif not builtName and not canRead then
+		return nil, true
+	end
+	return nil
+end
+
+-- True once the listing has waited long enough, or the server has answered for it often enough,
+-- that it is not going to load. Answers for an item ID count once per listing of that item.
+local function GaveUpWaiting(entry, now)
+	entry.waitingSince = entry.waitingSince or now
+	if now - entry.waitingSince > LOAD_TIMEOUT then
+		return true
+	end
+	local answers = scan.answers[entry.itemID] or 0
+	return answers > (scan.listings[entry.itemID] or 1) + 1
+end
+
+-- Reads the listing's item details once. Returns 'ready', 'loading' or 'skip'.
+-- Item details never change, so a ready or skipped listing is not looked at again.
+local function PrepareEntry(entry, now)
+	if entry.info then
+		return 'ready'
+	end
+	if entry.skip then
+		return 'skip'
+	end
+
+	local itemID = entry.itemID
+	if scan.failed[itemID] then
+		entry.skip = 'failed'
+		return 'skip'
+	end
+
+	local name, fullLink, _, _, requiredLevel = GetItemInfoCompat(itemID)
+	if not name then
+		if GaveUpWaiting(entry, now) then
+			entry.skip = 'failed'
+			return 'skip'
+		end
+		RequestItem(itemID)
+		return 'loading'
+	end
+
+	if entry.suffix ~= 0 then
+		-- Random stats ("of the Bear"): score the listing's real link, not the base item
+		local link, unknown = GetListingLink(entry)
+		local suffixName, suffixLink, suffixLevel
+		if link then
+			suffixName, suffixLink, _, _, suffixLevel = GetItemInfoCompat(link)
+		end
+		if not suffixName then
+			if unknown or GaveUpWaiting(entry, now) then
+				-- Its stats are unknown: skip rather than guess
+				entry.skip = 'suffix'
+				return 'skip'
+			end
+			if not entry.keyRequested then
+				-- Asking for the listing's details loads them; ITEM_KEY_ITEM_INFO_RECEIVED follows
+				entry.keyRequested = true
+				GetListingName(entry.itemKey)
+			end
+			scan.pending[itemID] = true
+			return 'loading'
+		end
+		name, fullLink, requiredLevel = suffixName, suffixLink or link, suffixLevel
+	end
+
+	local _, _, _, equipLoc, icon, itemClassID, subClassID = GetItemInfoInstantCompat(itemID)
+	entry.info = {
+		name = name,
+		link = fullLink or ('item:' .. itemID),
+		requiredLevel = requiredLevel or 0,
+		equipLoc = equipLoc,
+		icon = icon,
+		classID = itemClassID,
+		subClassID = subClassID,
+	}
+	return 'ready'
+end
+
+-- The listing's weighted score for the current scorer, or 0 when it is filtered out.
+-- Cached on the listing until the options change (a new scorer).
+local function GetEntryScore(entry, statFilters)
+	if entry.scoredWith == scorer then
+		return entry.score
+	end
+	local info = entry.info
+	local score = 0
+	if IsProficient(info.classID, info.subClassID)
+		and info.requiredLevel <= scorer.maxLevel and info.requiredLevel >= (scorer.minLevel or 0)
+		and PassesStatFilters(info.link, statFilters) then
+		score = ScoreItem(info.link, info.equipLoc)
+		if score == nil then
+			-- Not cached: tried again next pass
+			return 0
+		end
+	end
+	entry.scoredWith = scorer
+	entry.score = score
+	return score
+end
+
+local function MakeCandidate(entry, gain, valuePerGold)
+	local info = entry.info
+	return {
+		itemID = entry.itemID,
+		itemLink = info.link,
+		name = info.name,
+		icon = info.icon,
+		gain = gain,
+		price = entry.price,
+		valuePerGold = valuePerGold,
+		browseResult = entry.browseResult,
+	}
+end
+
+-- Scores every listing of the last scan. Returns the number of listings still loading.
 local function Analyze()
 	results = {}
 	wipe(scan.pending)
@@ -717,62 +893,63 @@ local function Analyze()
 		return pending
 	end
 
+	local now = GetTime()
 	local statFilters = GetStatFilters()
+	local budgetEnd = debugprofilestop and (debugprofilestop() + FRAME_BUDGET)
+	local deferred = 0
 	for _, entry in pairs(scan.items) do
-		local itemID = entry.itemID
-		local itemLink = 'item:' .. itemID
-		if entry.suffix ~= 0 then
-			-- Random stats ("of the Bear") go in the link's suffix field
-			itemLink = string.format('item:%d::::::%d', itemID, entry.suffix)
+		local state
+		if budgetEnd and not (entry.skip or (entry.info and entry.scoredWith == scorer)) and debugprofilestop() > budgetEnd then
+			-- Out of time this frame: finished next frame
+			state = 'deferred'
+			deferred = deferred + 1
+		else
+			state = PrepareEntry(entry, now)
 		end
-		local _, _, _, equipLoc, icon, itemClassID, subClassID = GetItemInfoInstantCompat(itemID)
-		local name, fullLink, _, _, requiredLevel = GetItemInfoCompat(itemLink)
-		local listingName = name and entry.suffix ~= 0 and GetListingName(entry.itemKey) or nil
-
-		if scan.failed[itemID] then
-			-- The server could not load this item
-		elseif not name then
+		if state == 'deferred' then
+			-- Not counted yet
+		elseif state == 'loading' then
 			pending = pending + 1
-			MarkPending(itemID)
-		elseif entry.suffix ~= 0 and not listingName and C_AuctionHouse.GetItemKeyInfo then
-			-- Asking for the listing's name loads it; ITEM_KEY_ITEM_INFO_RECEIVED follows
-			pending = pending + 1
-			scan.pending[itemID] = true
-		elseif entry.suffix ~= 0 and listingName ~= name then
-			-- The suffix did not give the listed item, so its stats are unknown: skip rather than guess
-			scan.unscored = scan.unscored + 1
-		elseif IsProficient(itemClassID, subClassID)
-			and (requiredLevel or 0) <= scorer.maxLevel and (requiredLevel or 0) >= (scorer.minLevel or 0)
-			and PassesStatFilters(fullLink or itemLink, statFilters) then
-			local score = ScoreItem(itemLink, equipLoc)
-			if score == nil then
-				pending = pending + 1
-			elseif score > 0 then
-				local gain, slotID = GetUpgradeForItem(score, equipLoc)
+		elseif state == 'skip' then
+			if entry.skip == 'suffix' then
+				scan.unscored = scan.unscored + 1
+			end
+		else
+			local score = GetEntryScore(entry, statFilters)
+			if score > 0 then
+				local gain, slotID = GetUpgradeForItem(score, entry.info.equipLoc)
 				if gain and gain > 0 and slotID then
 					local slot = results[slotID] or {}
 					results[slotID] = slot
-					local candidate = {
-						itemID = itemID,
-						itemLink = fullLink or itemLink,
-						name = name,
-						icon = icon,
-						gain = gain,
-						price = entry.price,
-						valuePerGold = gain / math.max(entry.price / 10000, 0.01),
-						browseResult = entry.browseResult,
-					}
-					if not slot.best or candidate.gain > slot.best.gain then
-						slot.best = candidate
+					local valuePerGold = gain / math.max(entry.price / 10000, 0.01)
+					-- Candidate tables only for listings that lead their slot
+					if not slot.best or gain > slot.best.gain then
+						slot.best = MakeCandidate(entry, gain, valuePerGold)
 					end
-					if not slot.value or candidate.valuePerGold > slot.value.valuePerGold then
-						slot.value = candidate
+					if not slot.value or valuePerGold > slot.value.valuePerGold then
+						slot.value = slot.best.browseResult == entry.browseResult and slot.best or MakeCandidate(entry, gain, valuePerGold)
 					end
 				end
 			end
 		end
 	end
 
+	scan.deferred = deferred
+	if deferred > 0 and not scan.continueQueued then
+		scan.continueQueued = true
+		local generation = scan.generation
+		C_Timer.After(0, function()
+			scan.continueQueued = nil
+			if scan.active or scan.generation ~= generation then
+				return
+			end
+			if panel and panel:IsVisible() then
+				ReanalyzeNow()
+			else
+				scan.needsAnalyze = true
+			end
+		end)
+	end
 	return pending
 end
 
@@ -789,6 +966,8 @@ local function UpdateResultStatus(pending)
 	local status = string.format('%s %d items, upgrades for %d slot(s).', scan.statusVerb or 'Scanned', scan.resultCount, CountResultSlots())
 	if scan.needsRescan then
 		status = status .. ' Scan again to search the new options.'
+	elseif (scan.deferred or 0) > 0 then
+		status = status .. string.format(' Scoring %d item(s)...', scan.deferred + pending)
 	elseif pending > 0 then
 		status = status .. string.format(' Loading %d item(s)...', pending)
 	end
@@ -798,9 +977,31 @@ local function UpdateResultStatus(pending)
 	SetStatus(status)
 end
 
-local function ReanalyzeNow()
+-- One more pass after LOAD_TIMEOUT, so listings that never load are skipped and the status settles
+local function WatchLoading(pending)
+	if pending == 0 or scan.loadWatchQueued then
+		return
+	end
+	scan.loadWatchQueued = true
+	local generation = scan.generation
+	C_Timer.After(LOAD_TIMEOUT + 1, function()
+		scan.loadWatchQueued = nil
+		if scan.active or scan.generation ~= generation or not next(scan.pending) then
+			return
+		end
+		if panel and panel:IsVisible() then
+			ReanalyzeNow()
+		else
+			scan.needsAnalyze = true
+		end
+	end)
+end
+
+ReanalyzeNow = function()
 	scan.needsAnalyze = nil
-	UpdateResultStatus(Analyze())
+	local pending = Analyze()
+	UpdateResultStatus(pending)
+	WatchLoading(pending)
 	if RefreshPanel then
 		RefreshPanel()
 	end
@@ -856,7 +1057,9 @@ local function FinishScan(stopped)
 	scan.hasScanned = true
 	scan.statusVerb = stopped and 'Stopped after' or 'Scanned'
 
-	UpdateResultStatus(Analyze())
+	local pending = Analyze()
+	UpdateResultStatus(pending)
+	WatchLoading(pending)
 	UpdateScanButton()
 	if RefreshPanel then
 		RefreshPanel()
@@ -876,8 +1079,13 @@ local function AddBrowseResults(browseResults)
 			-- Each random suffix ("of the Bear", "of the Eagle") is a different item
 			local key = itemID .. ':' .. suffix
 			local entry = scan.items[key]
-			if not entry or price < entry.price then
+			if not entry then
+				scan.listings[itemID] = (scan.listings[itemID] or 0) + 1
 				scan.items[key] = { itemID = itemID, suffix = suffix, itemKey = itemKey, price = price, browseResult = browseResult }
+			elseif price < entry.price then
+				entry.price = price
+				entry.browseResult = browseResult
+				entry.itemKey = itemKey
 			end
 		end
 	end
@@ -996,7 +1204,10 @@ function upgrades:StartScan()
 	wipe(scan.pending)
 	wipe(scan.requested)
 	wipe(scan.failed)
+	wipe(scan.answers)
+	wipe(scan.listings)
 	scan.unscored = 0
+	scan.deferred = 0
 	scan.needsRescan = nil
 	scan.needsAnalyze = nil
 	results = {}
@@ -1150,10 +1361,15 @@ local function CreateRow(parent, index)
 	return row
 end
 
+-- Listings whose item key info was already asked for
+local preloaded = setmetatable({}, { __mode = 'k' })
+
 local function SetRow(row, slotLabel, candidate, tag)
 	-- Start loading the listing now, so Show can open it straight away
-	if row.candidate ~= candidate and candidate.browseResult and candidate.browseResult.itemKey and C_AuctionHouse.GetItemKeyInfo then
-		pcall(C_AuctionHouse.GetItemKeyInfo, candidate.browseResult.itemKey)
+	local browseResult = candidate.browseResult
+	if browseResult and browseResult.itemKey and not preloaded[browseResult] and C_AuctionHouse.GetItemKeyInfo then
+		preloaded[browseResult] = true
+		pcall(C_AuctionHouse.GetItemKeyInfo, browseResult.itemKey)
 	end
 	row.candidate = candidate
 	row.Slot:SetText(slotLabel)
@@ -1240,7 +1456,9 @@ local function ApplyOptions()
 			-- The Auction House was only searched for the previous range and filter
 			local searchedLevels = (scorer.minLevel or 0) >= (scan.minLevel or 0) and scorer.maxLevel <= (scan.maxLevel or 0)
 			scan.needsRescan = not searchedLevels or (scan.usableFilter and not scorer.usableFilter) or nil
-			UpdateResultStatus(Analyze())
+			local pending = Analyze()
+			UpdateResultStatus(pending)
+			WatchLoading(pending)
 		elseif not scorer then
 			results = {}
 			SetStatus(scorerProblem)
@@ -1810,6 +2028,7 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 	if event == 'GET_ITEM_INFO_RECEIVED' or event == 'ITEM_KEY_ITEM_INFO_RECEIVED' then
 		if arg1 and scan.pending[arg1] then
 			scan.pending[arg1] = nil
+			scan.answers[arg1] = (scan.answers[arg1] or 0) + 1
 			if event == 'GET_ITEM_INFO_RECEIVED' and arg2 == false then
 				scan.failed[arg1] = true
 			end
