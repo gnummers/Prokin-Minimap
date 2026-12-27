@@ -424,6 +424,22 @@ local function FindEntry(list, id)
 	end
 end
 
+-- Everything a score depends on. Same signature, same scores, so the cached scores stay valid.
+local function GetScorerSignature(candidate)
+	local options = GetOptions()
+	local parts = {
+		candidate.source, candidate.classToken, tostring(candidate.specId), tostring(candidate.weights),
+		tostring(candidate.minLevel), tostring(candidate.maxLevel), tostring(candidate.usableFilter),
+		tostring(candidate.ownClass), tostring(options.statMatch),
+	}
+	for _, filter in ipairs(type(options.statFilters) == 'table' and options.statFilters or {}) do
+		if type(filter) == 'table' then
+			table.insert(parts, tostring(filter.stat) .. '>=' .. tostring(filter.min))
+		end
+	end
+	return table.concat(parts, '|')
+end
+
 -- Builds the scorer from the saved options, falling back to the character's own class and level.
 -- Returns the scorer plus the lists the options panel cycles through.
 local function ResolveScorer()
@@ -498,6 +514,20 @@ local function ResolveScorer()
 		usableFilter = ownClass and maxLevel <= playerLevel,
 		label = label,
 	}, nil, lists
+end
+
+-- Rebuilds the scorer, but keeps the current one (and every cached score) when nothing it
+-- depends on changed, for example when coming back to the panel from another tab
+local function UpdateScorer()
+	local candidate, problem = ResolveScorer()
+	if candidate then
+		candidate.signature = GetScorerSignature(candidate)
+		if scorer and candidate.signature == scorer.signature then
+			scorerProblem = nil
+			return
+		end
+	end
+	scorer, scorerProblem = candidate, problem
 end
 
 ---------------------------------------------------------------------------
@@ -693,6 +723,13 @@ local RefreshPanel
 local SetStatus
 local ReanalyzeNow
 
+-- Scoring carries on while the Auction House is open, also on its other tabs, so the results
+-- are ready on return. Closed, it waits and catches up when the panel is shown again.
+local function CanWork()
+	local frame = _G.AuctionHouseFrame
+	return frame ~= nil and frame:IsShown() and true or false
+end
+
 -- Asks the server for the item, once per scan
 local function RequestItem(itemID)
 	scan.pending[itemID] = true
@@ -775,22 +812,47 @@ end
 -- True once the listing has waited long enough, or the server has answered for it often enough,
 -- that it is not going to load. Answers for an item ID count once per listing of that item.
 local function GaveUpWaiting(entry, now)
-	entry.waitingSince = entry.waitingSince or now
+	if not entry.waitingSince then
+		entry.waitingSince = now
+		entry.answersAtWait = scan.answers[entry.itemID] or 0
+	end
 	if now - entry.waitingSince > LOAD_TIMEOUT then
 		return true
 	end
-	local answers = scan.answers[entry.itemID] or 0
+	local answers = (scan.answers[entry.itemID] or 0) - entry.answersAtWait
 	return answers > (scan.listings[entry.itemID] or 1) + 1
 end
 
--- Reads the listing's item details once. Returns 'ready', 'loading' or 'skip'.
--- Item details never change, so a ready or skipped listing is not looked at again.
-local function PrepareEntry(entry, now)
-	if entry.info then
+-- A waiting listing is parked until an answer arrives for its item or LOAD_TIMEOUT passes,
+-- so it costs nothing in the passes in between
+local function Park(entry)
+	entry.parkedAt = scan.answers[entry.itemID] or 0
+	scan.pending[entry.itemID] = true
+	return 'loading'
+end
+
+local function IsParked(entry, now)
+	if entry.parkedAt == nil then
+		return false
+	end
+	if (scan.answers[entry.itemID] or 0) == entry.parkedAt and now - (entry.waitingSince or now) <= LOAD_TIMEOUT then
+		scan.pending[entry.itemID] = true
+		return true
+	end
+	entry.parkedAt = nil
+	return false
+end
+
+-- The base item's details, read once. Returns 'ready', 'loading' or 'skip'.
+local function PrepareBase(entry, now)
+	if entry.base then
 		return 'ready'
 	end
 	if entry.skip then
 		return 'skip'
+	end
+	if IsParked(entry, now) then
+		return 'loading'
 	end
 
 	local itemID = entry.itemID
@@ -798,7 +860,6 @@ local function PrepareEntry(entry, now)
 		entry.skip = 'failed'
 		return 'skip'
 	end
-
 	local name, fullLink, _, _, requiredLevel = GetItemInfoCompat(itemID)
 	if not name then
 		if GaveUpWaiting(entry, now) then
@@ -806,35 +867,17 @@ local function PrepareEntry(entry, now)
 			return 'skip'
 		end
 		RequestItem(itemID)
-		return 'loading'
-	end
-
-	if entry.suffix ~= 0 then
-		-- Random stats ("of the Bear"): score the listing's real link, not the base item
-		local link, unknown = GetListingLink(entry)
-		local suffixName, suffixLink, suffixLevel
-		if link then
-			suffixName, suffixLink, _, _, suffixLevel = GetItemInfoCompat(link)
-		end
-		if not suffixName then
-			if unknown or GaveUpWaiting(entry, now) then
-				-- Its stats are unknown: skip rather than guess
-				entry.skip = 'suffix'
-				return 'skip'
-			end
-			if not entry.keyRequested then
-				-- Asking for the listing's details loads them; ITEM_KEY_ITEM_INFO_RECEIVED follows
-				entry.keyRequested = true
-				GetListingName(entry.itemKey)
-			end
-			scan.pending[itemID] = true
-			return 'loading'
-		end
-		name, fullLink, requiredLevel = suffixName, suffixLink or link, suffixLevel
+		return Park(entry)
 	end
 
 	local _, _, _, equipLoc, icon, itemClassID, subClassID = GetItemInfoInstantCompat(itemID)
-	entry.info = {
+	if not SLOTS_BY_EQUIP_LOC[equipLoc] then
+		-- Not worn in any slot: never an upgrade, whatever the options
+		entry.skip = 'unusable'
+		return 'skip'
+	end
+	entry.waitingSince = nil
+	entry.base = {
 		name = name,
 		link = fullLink or ('item:' .. itemID),
 		requiredLevel = requiredLevel or 0,
@@ -843,29 +886,91 @@ local function PrepareEntry(entry, now)
 		classID = itemClassID,
 		subClassID = subClassID,
 	}
+	if entry.suffix == 0 then
+		entry.info = entry.base
+	end
 	return 'ready'
 end
 
--- The listing's weighted score for the current scorer, or 0 when it is filtered out.
--- Cached on the listing until the options change (a new scorer).
-local function GetEntryScore(entry, statFilters)
-	if entry.scoredWith == scorer then
-		return entry.score
+-- Proficiency and level: checked before the costly link lookup and scoring
+local function PassesCheapFilters(base)
+	return IsProficient(base.classID, base.subClassID)
+		and base.requiredLevel <= scorer.maxLevel and base.requiredLevel >= (scorer.minLevel or 0)
+end
+
+-- Random stats ("of the Bear"): the listing's real link, read once. Returns 'ready', 'loading' or 'skip'.
+local function PrepareSuffix(entry, now)
+	if entry.info then
+		return 'ready'
 	end
+	if entry.skip then
+		return 'skip'
+	end
+	if IsParked(entry, now) then
+		return 'loading'
+	end
+
+	local link, unknown = GetListingLink(entry)
+	local name, fullLink, requiredLevel
+	if link then
+		name, fullLink, _, _, requiredLevel = GetItemInfoCompat(link)
+	end
+	if not name then
+		if unknown or GaveUpWaiting(entry, now) then
+			-- Its stats are unknown: skip rather than guess
+			entry.skip = 'suffix'
+			return 'skip'
+		end
+		if not entry.keyRequested then
+			-- Asking for the listing's details loads them; ITEM_KEY_ITEM_INFO_RECEIVED follows
+			entry.keyRequested = true
+			GetListingName(entry.itemKey)
+		end
+		return Park(entry)
+	end
+
+	local base = entry.base
+	entry.info = {
+		name = name,
+		link = fullLink or link,
+		requiredLevel = requiredLevel or base.requiredLevel,
+		equipLoc = base.equipLoc,
+		icon = base.icon,
+		classID = base.classID,
+		subClassID = base.subClassID,
+	}
+	return 'ready'
+end
+
+-- Scores the listing for the current scorer, caching the score until the options change.
+-- Returns 'ready', 'loading' or 'skip'.
+local function ScoreEntry(entry, statFilters, now)
+	local state = PrepareBase(entry, now)
+	if state ~= 'ready' or entry.scoredWith == scorer then
+		return state
+	end
+	if not PassesCheapFilters(entry.base) then
+		entry.scoredWith, entry.score = scorer, 0
+		return 'ready'
+	end
+	if entry.suffix ~= 0 then
+		state = PrepareSuffix(entry, now)
+		if state ~= 'ready' then
+			return state
+		end
+	end
+
 	local info = entry.info
 	local score = 0
-	if IsProficient(info.classID, info.subClassID)
-		and info.requiredLevel <= scorer.maxLevel and info.requiredLevel >= (scorer.minLevel or 0)
-		and PassesStatFilters(info.link, statFilters) then
+	if PassesStatFilters(info.link, statFilters) then
 		score = ScoreItem(info.link, info.equipLoc)
 		if score == nil then
 			-- Not cached: tried again next pass
-			return 0
+			return 'ready'
 		end
 	end
-	entry.scoredWith = scorer
-	entry.score = score
-	return score
+	entry.scoredWith, entry.score = scorer, score
+	return 'ready'
 end
 
 local function MakeCandidate(entry, gain, valuePerGold)
@@ -899,12 +1004,12 @@ local function Analyze()
 	local deferred = 0
 	for _, entry in pairs(scan.items) do
 		local state
-		if budgetEnd and not (entry.skip or (entry.info and entry.scoredWith == scorer)) and debugprofilestop() > budgetEnd then
+		if budgetEnd and not (entry.skip or entry.parkedAt or entry.scoredWith == scorer) and debugprofilestop() > budgetEnd then
 			-- Out of time this frame: finished next frame
 			state = 'deferred'
 			deferred = deferred + 1
 		else
-			state = PrepareEntry(entry, now)
+			state = ScoreEntry(entry, statFilters, now)
 		end
 		if state == 'deferred' then
 			-- Not counted yet
@@ -914,8 +1019,8 @@ local function Analyze()
 			if entry.skip == 'suffix' then
 				scan.unscored = scan.unscored + 1
 			end
-		else
-			local score = GetEntryScore(entry, statFilters)
+		elseif entry.scoredWith == scorer then
+			local score = entry.score
 			if score > 0 then
 				local gain, slotID = GetUpgradeForItem(score, entry.info.equipLoc)
 				if gain and gain > 0 and slotID then
@@ -935,15 +1040,15 @@ local function Analyze()
 	end
 
 	scan.deferred = deferred
-	if deferred > 0 and not scan.continueQueued then
-		scan.continueQueued = true
+	if deferred > 0 and scan.continueQueued ~= scan.generation then
+		scan.continueQueued = scan.generation
 		local generation = scan.generation
 		C_Timer.After(0, function()
 			scan.continueQueued = nil
 			if scan.active or scan.generation ~= generation then
 				return
 			end
-			if panel and panel:IsVisible() then
+			if CanWork() then
 				ReanalyzeNow()
 			else
 				scan.needsAnalyze = true
@@ -966,10 +1071,13 @@ local function UpdateResultStatus(pending)
 	local status = string.format('%s %d items, upgrades for %d slot(s).', scan.statusVerb or 'Scanned', scan.resultCount, CountResultSlots())
 	if scan.needsRescan then
 		status = status .. ' Scan again to search the new options.'
-	elseif (scan.deferred or 0) > 0 then
-		status = status .. string.format(' Scoring %d item(s)...', scan.deferred + pending)
-	elseif pending > 0 then
-		status = status .. string.format(' Loading %d item(s)...', pending)
+	else
+		if (scan.deferred or 0) > 0 then
+			status = status .. string.format(' Scoring %d item(s)...', scan.deferred)
+		end
+		if pending > 0 then
+			status = status .. string.format(' Loading %d item(s)...', pending)
+		end
 	end
 	if scan.unscored > 0 then
 		status = status .. string.format(' %d random-stat item(s) skipped.', scan.unscored)
@@ -979,17 +1087,18 @@ end
 
 -- One more pass after LOAD_TIMEOUT, so listings that never load are skipped and the status settles
 local function WatchLoading(pending)
-	if pending == 0 or scan.loadWatchQueued then
+	-- One watch per scan: a watch left over from an earlier scan does not count
+	if pending == 0 or scan.loadWatchQueued == scan.generation then
 		return
 	end
-	scan.loadWatchQueued = true
+	scan.loadWatchQueued = scan.generation
 	local generation = scan.generation
 	C_Timer.After(LOAD_TIMEOUT + 1, function()
 		scan.loadWatchQueued = nil
 		if scan.active or scan.generation ~= generation or not next(scan.pending) then
 			return
 		end
-		if panel and panel:IsVisible() then
+		if CanWork() then
 			ReanalyzeNow()
 		else
 			scan.needsAnalyze = true
@@ -1018,7 +1127,7 @@ local function QueueReanalyze()
 			return
 		end
 		-- Nothing is drawn while the panel is hidden: catch up when it is shown again
-		if not (panel and panel:IsVisible()) then
+		if not CanWork() then
 			scan.needsAnalyze = true
 			return
 		end
@@ -1189,6 +1298,7 @@ function upgrades:StartScan()
 		UpdateScanButton()
 		return
 	end
+	scorer.signature = GetScorerSignature(scorer)
 
 	scan.active = true
 	scan.stopRequested = false
@@ -1449,7 +1559,7 @@ local RefreshOptions
 
 -- Called after any option changes: rebuild the scorer and re-score the last scan
 local function ApplyOptions()
-	scorer, scorerProblem = ResolveScorer()
+	UpdateScorer()
 	if not scan.active then
 		if scorer and next(scan.items) then
 			scan.statusVerb = 'Re-scored'
@@ -1878,7 +1988,7 @@ local function CreatePanel(attachment)
 
 	panel:SetScript('OnShow', function()
 		if not scan.active then
-			scorer, scorerProblem = ResolveScorer()
+			UpdateScorer()
 			if not scorer then
 				SetStatus(scorerProblem)
 			elseif scan.needsAnalyze and next(scan.items) then
@@ -1975,6 +2085,7 @@ eventFrame:RegisterEvent('AUCTION_HOUSE_CLOSED')
 eventFrame:RegisterEvent('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED')
 eventFrame:RegisterEvent('AUCTION_HOUSE_BROWSE_RESULTS_ADDED')
 eventFrame:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+eventFrame:RegisterEvent('PLAYER_EQUIPMENT_CHANGED')
 -- Names of random-suffix listings; not every client has it
 pcall(eventFrame.RegisterEvent, eventFrame, 'ITEM_KEY_ITEM_INFO_RECEIVED')
 
@@ -2016,6 +2127,14 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 		AddBrowseResults(arg1)
 		scan.resultCount = scan.resultCount + (type(arg1) == 'table' and #arg1 or 0)
 		ContinueScan()
+		return
+	end
+
+	if event == 'PLAYER_EQUIPMENT_CHANGED' then
+		-- Gains compare with what is worn; scores are cached, so this pass is cheap
+		if next(scan.items) then
+			QueueReanalyze()
+		end
 		return
 	end
 
