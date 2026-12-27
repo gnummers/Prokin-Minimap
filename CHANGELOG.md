@@ -1,3 +1,8 @@
+## v1.0.88
+- Auction House upgrade scan: fixed the scan never finishing and the high CPU use after it. Random-stat items kept being asked for again on every pass; now each item is requested once, items that never load are skipped after a few answers or 30 seconds, and each listing is scored only once.
+- Random-stat items ("of the Owl", "of the Bear") are now scored with their real stats, using the item link the game gives for each listing, so far fewer are skipped and more upgrades are found.
+- Large scans are scored a little at a time across frames, so the game no longer freezes after a scan. The status shows "Scoring N item(s)..." until it's done.
+
 ## v1.0.87
 - Auction House upgrade scan: fixed a Lua error and a long delay when clicking Show on an upgrade. Listings now load as soon as the results appear, so Show opens Blizzard's buy window right away. If a listing is still loading, Show waits for it, and searches for the item by name after 3 seconds.
 
