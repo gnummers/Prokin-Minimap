@@ -1,3 +1,8 @@
+## v1.0.90
+- Gold tracking now counts trade windows in both directions: gold and items you receive are recorded as Trade income, and gold and items you give are recorded as Trade expense (items valued at TSM market or vendor price).
+- Traded items are no longer counted a second time as loot or used crafting materials, and cancelled or failed trades add nothing.
+- The minimap tooltip shows a "Trades: +received / -given" line on days you've traded, and /pkm ledger now lists an Income Breakdown alongside the Expense Breakdown.
+
 ## v1.0.89
 - Auction House upgrade scan: scoring now finishes in seconds instead of minutes. Random-stat items still waiting on the game are set aside until their data arrives instead of being retried every frame, and gear your class can't wear or isn't the right level for is ruled out before any costly lookup.
 - Leaving the Prokin tab to buy an item and coming back no longer re-scores the scan. Unfinished scoring carries on while you're on other Auction House tabs, and equipping an item updates the gains right away.

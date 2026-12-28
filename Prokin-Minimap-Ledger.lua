@@ -96,6 +96,14 @@ function ledger:PrintCharacterLedger(characterKey)
 	print('Daily Total Expense: ' .. FormatCopperValue(charState.dailyExpenseCopper or 0))
 	print('Daily Net Income: ' .. FormatCopperValue((charState.dailyTotalCopper or 0) - (charState.dailyExpenseCopper or 0)))
 
+	local incomeBreakdown = charState.dailyIncomes or {}
+	if next(incomeBreakdown) then
+		print('\n--- Income Breakdown ---')
+		for category, amount in pairs(incomeBreakdown) do
+			print(string.format('  %s: %s', category, FormatCopperValue(amount)))
+		end
+	end
+
 	local breakdown = charState.dailyExpenses or {}
 	if next(breakdown) then
 		print('\n--- Expense Breakdown ---')
@@ -211,6 +219,7 @@ function ledger:ExportLedger(characterKey)
 		dayKey = charState.dailyTotalDayKey or GetServerDayKey(),
 		income = charState.dailyTotalCopper or 0,
 		expense = charState.dailyExpenseCopper or 0,
+		incomeBreakdown = charState.dailyIncomes or {},
 		expenseBreakdown = charState.dailyExpenses or {},
 		expenses = charState.expenses or {}
 	}
