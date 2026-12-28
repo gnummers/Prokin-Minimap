@@ -17,6 +17,12 @@ local dailyResetElapsed = 0
 local lastMailCost = 0
 local QueueInventoryScan
 local characterKey
+-- Trade window tracking: what each side has put up, captured while the window is open.
+local TRADE_SLOTS = 6 -- slot 7 is "Will not be traded" (enchanting), so it never changes hands
+local TRADE_SETTLE_WINDOW = 5
+local trade = {}
+local tradeSettleUntil = 0
+local FinalizeTrade
 
 -- Forever moved GetItemInfo into C_Item and removed the global.
 local GetItemInfoCompat = (type(C_Item) == 'table' and C_Item.GetItemInfo) or GetItemInfo
@@ -108,6 +114,11 @@ local function EnsureDailyState()
 		state.dailyTotalCopper = 0
 		state.dailyExpenseCopper = 0
 		state.dailyExpenses = {}
+		state.dailyIncomes = {}
+	end
+
+	if type(state.dailyIncomes) ~= 'table' then
+		state.dailyIncomes = {}
 	end
 
 	if type(state.dailyTotalCopper) ~= 'number' then
@@ -196,7 +207,7 @@ local function GetSessionElapsed()
 	return math.max(GetTime() - sessionStartedAt, 0)
 end
 
-local function AddIncome(copper)
+local function AddIncome(copper, category)
 	if not IsGoldTrackingEnabled() then
 		return
 	end
@@ -209,6 +220,9 @@ local function AddIncome(copper)
 	local _, state = EnsureDailyState()
 	sessionIncomeCopper = sessionIncomeCopper + copper
 	state.dailyTotalCopper = (state.dailyTotalCopper or 0) + copper
+	if category then
+		state.dailyIncomes[category] = (state.dailyIncomes[category] or 0) + copper
+	end
 end
 
 local function AddExpense(copper, category)
@@ -297,6 +311,39 @@ local function ProcessLootMessage(message)
 	end
 end
 
+-- Gold put up in a trade window only moves when the trade completes, so a money change
+-- that matches what was on the table (net, or either side on its own) is trade gold.
+local function TakeTradeMoney(delta)
+	if delta == 0 or not (trade.open or GetTime() <= tradeSettleUntil) then
+		return false
+	end
+
+	local received = trade.receivedMoney or 0
+	local given = trade.givenMoney or 0
+	if received == 0 and given == 0 then
+		return false
+	end
+
+	if delta == received - given then
+		trade.receivedMoney, trade.givenMoney = 0, 0
+	elseif received > 0 and delta == received then
+		trade.receivedMoney = 0
+	elseif given > 0 and delta == -given then
+		trade.givenMoney = 0
+	else
+		return false
+	end
+
+	if delta > 0 then
+		AddIncome(delta, 'trade')
+	else
+		AddExpense(-delta, 'trade')
+	end
+	-- The gold moving proves the trade went through, even if "Trade complete." never showed.
+	FinalizeTrade(trade)
+	return true
+end
+
 local function UpdateMoneySnapshot()
 	local currentMoney = GetMoney() or 0
 	if lastMoneyCopper ~= nil then
@@ -304,7 +351,9 @@ local function UpdateMoneySnapshot()
 		if IsGoldTrackingEnabled() then
 			sessionCashNetCopper = sessionCashNetCopper + delta
 		end
-		if delta > 0 then
+		if TakeTradeMoney(delta) then
+			-- Recorded as trade income or expense.
+		elseif delta > 0 then
 			AddIncome(delta)
 		elseif delta < 0 then
 			local absDelta = math.abs(delta)
@@ -324,18 +373,22 @@ local function UpdateMoneySnapshot()
 	lastMoneyCopper = currentMoney
 end
 
-local function QueueItemIncome(itemID, quantity)
+local function QueueItemIncome(itemID, quantity, category)
 	if not itemID or quantity <= 0 or not IsGoldTrackingEnabled() then
 		return
 	end
 
 	local value = GetTrackedItemValue(itemID)
 	if value ~= nil then
-		AddIncome(value * quantity)
+		AddIncome(value * quantity, category)
 		return
 	end
 
-	pendingItemIncome[itemID] = (pendingItemIncome[itemID] or 0) + quantity
+	if not pendingItemIncome[itemID] then
+		pendingItemIncome[itemID] = {}
+	end
+	pendingItemIncome[itemID].quantity = (pendingItemIncome[itemID].quantity or 0) + quantity
+	pendingItemIncome[itemID].category = category
 end
 
 local function QueueItemExpense(itemID, quantity, category)
@@ -378,8 +431,8 @@ local function ResolvePendingItemExpense(itemID)
 end
 
 local function ResolvePendingItemIncome(itemID)
-	local quantity = pendingItemIncome[itemID]
-	if not quantity then
+	local pending = pendingItemIncome[itemID]
+	if not pending then
 		return
 	end
 
@@ -393,7 +446,7 @@ local function ResolvePendingItemIncome(itemID)
 		return
 	end
 
-	AddIncome(value * quantity)
+	AddIncome(value * pending.quantity, pending.category)
 
 	pendingItemIncome[itemID] = nil
 end
@@ -441,6 +494,120 @@ end
 
 QueueInventoryScan = function()
 	pendingInventoryScanAt = GetTime()
+end
+
+local function ReadTradeMoney(getter)
+	if type(getter) ~= 'function' then
+		return 0
+	end
+
+	local value = getter()
+	if type(value) ~= 'number' or IsSecret(value) then
+		return 0
+	end
+	return value
+end
+
+local function ReadTradeSide(getLink, getInfo)
+	local items = {}
+	if type(getLink) ~= 'function' then
+		return items
+	end
+
+	for slot = 1, TRADE_SLOTS do
+		local link = getLink(slot)
+		if type(link) == 'string' and not IsSecret(link) then
+			local quantity = 1
+			if type(getInfo) == 'function' then
+				local _, _, numItems = getInfo(slot)
+				if type(numItems) == 'number' and not IsSecret(numItems) and numItems > 0 then
+					quantity = numItems
+				end
+			end
+			table.insert(items, { link = link, quantity = quantity })
+		end
+	end
+	return items
+end
+
+local function CaptureTrade()
+	if not trade.open then
+		return
+	end
+
+	trade.givenMoney = ReadTradeMoney(GetPlayerTradeMoney)
+	trade.receivedMoney = ReadTradeMoney(GetTargetTradeMoney)
+	trade.given = ReadTradeSide(GetTradePlayerItemLink, GetTradePlayerItemInfo)
+	trade.received = ReadTradeSide(GetTradeTargetItemLink, GetTradeTargetItemInfo)
+end
+
+local function RecordTradeItems(items, isIncome)
+	for _, item in ipairs(items or {}) do
+		local copper = GetTrackedItemValue(item.link)
+		if copper then
+			if isIncome then
+				AddIncome(copper * item.quantity, 'trade')
+			else
+				AddExpense(copper * item.quantity, 'trade')
+			end
+		else
+			-- Price not cached yet: value it once the item info arrives.
+			local itemID = GetTrackedItemID(item.link)
+			if isIncome then
+				QueueItemIncome(itemID, item.quantity, 'trade')
+			else
+				QueueItemExpense(itemID, item.quantity, 'trade')
+			end
+		end
+	end
+end
+
+-- Traded items are counted here, so the bag changes they cause must not be counted
+-- again as loot or used materials: re-baseline the inventory once the bags settle.
+local function RebaselineInventory()
+	trackedInventoryCounts = SnapshotInventory()
+	pendingInventoryScanAt = nil
+end
+
+FinalizeTrade = function(record)
+	if record.finalized or record.cancelled then
+		return
+	end
+
+	record.finalized = true
+	if IsGoldTrackingEnabled() then
+		RecordTradeItems(record.received, true)
+		RecordTradeItems(record.given, false)
+	end
+	tradeSettleUntil = GetTime() + TRADE_SETTLE_WINDOW
+	if C_Timer and C_Timer.After then
+		C_Timer.After(TRADE_SETTLE_WINDOW, function()
+			if not trade.open then
+				RebaselineInventory()
+			end
+		end)
+	end
+end
+
+local function IsTradeFailureMessage(message)
+	if type(message) ~= 'string' or IsSecret(message) then
+		return false
+	end
+
+	return message == _G.ERR_TRADE_CANCELLED
+		or message == _G.ERR_TRADE_BAG_FULL
+		or message == _G.ERR_TRADE_TARGET_BAG_FULL
+		or message == _G.ERR_TRADE_MAX_COUNT_EXCEEDED
+		or message == _G.ERR_TRADE_TARGET_MAX_COUNT_EXCEEDED
+end
+
+local function GetMessageArg(arg1, arg2)
+	-- UI_INFO_MESSAGE / UI_ERROR_MESSAGE pass (messageType, message) on modern clients
+	-- and (message) on older ones.
+	if type(arg2) == 'string' then
+		return arg2
+	end
+	return arg1
 end
 
 local function InstallMailHooks()
@@ -526,6 +693,17 @@ function tracker:GetDailyExpenseBreakdown()
 	return state.dailyExpenses or {}
 end
 
+function tracker:GetDailyIncomeBreakdown()
+	local _, state = EnsureDailyState()
+	return state.dailyIncomes or {}
+end
+
+function tracker:GetDailyTradeTotals()
+	local _, state = EnsureDailyState()
+	return (state.dailyIncomes and state.dailyIncomes.trade) or 0,
+		(state.dailyExpenses and state.dailyExpenses.trade) or 0
+end
+
 function tracker:GetInventoryWorth()
 	local worth = 0
 	for bag = 0, GetNumBagSlots() do
@@ -594,11 +772,18 @@ function tracker:GetTooltipLines()
 		return nil
 	end
 
-	return {
+	local lines = {
 		string.format('GPH: %s', FormatCopperValue(self:GetSessionGPH())),
 		string.format('Session: %s', FormatCopperValue(self:GetSessionNetIncome())),
 		string.format('Daily: %s', FormatCopperValue(self:GetDailyNetIncome()))
 	}
+
+	local tradeIn, tradeOut = self:GetDailyTradeTotals()
+	if tradeIn > 0 or tradeOut > 0 then
+		table.insert(lines, string.format('Trades: +%s / -%s', FormatCopperValue(tradeIn), FormatCopperValue(tradeOut)))
+	end
+
+	return lines
 end
 
 eventFrame:RegisterEvent('PLAYER_LOGIN')
@@ -607,7 +792,15 @@ eventFrame:RegisterEvent('CHAT_MSG_LOOT')
 eventFrame:RegisterEvent('MAIL_INBOX_UPDATE')
 eventFrame:RegisterEvent('QUEST_TURNED_IN')
 eventFrame:RegisterEvent('BAG_UPDATE_DELAYED')
+eventFrame:RegisterEvent('TRADE_SHOW')
 eventFrame:RegisterEvent('TRADE_CLOSED')
+eventFrame:RegisterEvent('TRADE_MONEY_CHANGED')
+eventFrame:RegisterEvent('TRADE_PLAYER_ITEM_CHANGED')
+eventFrame:RegisterEvent('TRADE_TARGET_ITEM_CHANGED')
+eventFrame:RegisterEvent('TRADE_ACCEPT_UPDATE')
+eventFrame:RegisterEvent('TRADE_REQUEST_CANCEL')
+eventFrame:RegisterEvent('UI_INFO_MESSAGE')
+eventFrame:RegisterEvent('UI_ERROR_MESSAGE')
 eventFrame:RegisterEvent('GET_ITEM_INFO_RECEIVED')
 
 eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
@@ -626,11 +819,68 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 		return
 	end
 
-	if event == 'PLAYER_MONEY' or event == 'TRADE_CLOSED' then
+	if event == 'PLAYER_MONEY' then
 		UpdateMoneySnapshot()
-		if event == 'TRADE_CLOSED' then
-			ApplyInventorySnapshot()
-			pendingInventoryScanAt = nil
+		return
+	end
+
+	if event == 'TRADE_SHOW' then
+		trade = { open = true }
+		CaptureTrade()
+		return
+	end
+
+	if event == 'TRADE_MONEY_CHANGED' or event == 'TRADE_PLAYER_ITEM_CHANGED' or event == 'TRADE_TARGET_ITEM_CHANGED' then
+		-- Any change un-accepts both sides; once both have accepted the offer is locked.
+		if not trade.bothAccepted then
+			CaptureTrade()
+		end
+		return
+	end
+
+	if event == 'TRADE_ACCEPT_UPDATE' then
+		if trade.open then
+			CaptureTrade()
+			trade.bothAccepted = (arg1 == 1 or arg1 == true) and (arg2 == 1 or arg2 == true)
+		end
+		return
+	end
+
+	if event == 'TRADE_REQUEST_CANCEL' then
+		if trade.open then
+			trade.cancelled = true
+			trade.receivedMoney, trade.givenMoney = 0, 0
+		end
+		return
+	end
+
+	if event == 'UI_INFO_MESSAGE' or event == 'UI_ERROR_MESSAGE' then
+		local message = GetMessageArg(arg1, arg2)
+		if type(message) ~= 'string' or IsSecret(message) or not trade.given then
+			return
+		end
+		if IsTradeFailureMessage(message) then
+			trade.cancelled = true
+			trade.receivedMoney, trade.givenMoney = 0, 0
+		elseif message == _G.ERR_TRADE_COMPLETE then
+			FinalizeTrade(trade)
+		end
+		return
+	end
+
+	if event == 'TRADE_CLOSED' then
+		local record = trade
+		if record.open then
+			record.open = false
+			tradeSettleUntil = GetTime() + TRADE_SETTLE_WINDOW
+			UpdateMoneySnapshot()
+			-- "Trade complete." normally finalizes it; if that message never shows,
+			-- a trade both sides accepted and nobody cancelled still went through.
+			if record.bothAccepted and C_Timer and C_Timer.After then
+				C_Timer.After(1, function()
+					FinalizeTrade(record)
+				end)
+			end
 		end
 		return
 	end
@@ -651,6 +901,10 @@ eventFrame:SetScript('OnEvent', function(_, event, arg1, arg2)
 	end
 
 	if event == 'BAG_UPDATE_DELAYED' then
+		if trade.finalized and not trade.open and GetTime() <= tradeSettleUntil then
+			RebaselineInventory()
+			return
+		end
 		if pendingInventoryScanAt and (GetTime() - pendingInventoryScanAt) <= 3 then
 			ApplyInventorySnapshot()
 		end

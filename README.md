@@ -17,7 +17,7 @@ Prokin-Minimap is a World of Warcraft addon for **The Burning Crusade Anniversar
 - Experimental WoW Forever Extended Target window: shows each visible nameplate, with health, cast name and an explicit `AGGRO`, `OTHER`, `FRIEND`, `DEAD` or `UNKNOWN` state. `AGGRO` means its current target matches you or a visible group/raid member; restricted data is labeled `UNKNOWN`. The layout is movable, resizable, scalable (`/pkm xtarget scale 0.75-1.50`), and vertical or horizontal. Fixed secure buttons are bound to `nameplate1` through `nameplate40` so rows can target by hardware click during combat. To preserve that mapping, row order is updated outside combat and stays fixed during combat. Known casters/ranged roles sort ahead of other mobs; observed casters stay classified for the nameplate's lifetime. Caster mobs not yet observed casting and ranged mobs without role data remain unclassified; other mobs are sorted by known distance when available. Enemy nameplates must be enabled. Forever can restrict combat identity, health, cast and threat data, so aggro detection and cast/health display may be incomplete in combat or instances. Combat targeting remains unverified until Moose tests in-game. The bounded diagnostic text log is off by default; when turned on with `/pkm xtarget debug on`, it records API states and row order plus setup and click results under synthetic nameplate tokens, including whether a clicked unit became the target. It stores no character or NPC names, GUIDs, health values, spell names or victim identities. Turn it off again with `/pkm xtarget debug off`. After `/reload` or logout, the local text SavedVariables file at `WTF/Account/<account>/SavedVariables/Prokin-Minimap.lua` contains the scan log as `ProkinMinimapExtendedTargetDebug.samples` and click/setup lines as `ProkinMinimapExtendedTargetDebug.clickLog`; `/pkm xtarget debug status` reports total lines
 - Shows the current session Gold Per Hour (GPH) in the Prokin minimap button tooltip
 - Uses TradeSkillMaster-style item pricing when available, with vendor fallback if TradeSkillMaster is not installed
-- Tracks gold income and expenses including repairs, postage, and crafting material costs
+- Tracks gold income and expenses including repairs, postage, crafting material costs, and trade window gold and items (both received and given)
 - Calculates inventory worth and maintains per-character ledgers
 - Automatically tracks disenchanting transactions (item loss vs. dust/shard gain)
 - Thanks to the TradeSkillMaster authors for the pricing model inspiration
@@ -140,6 +140,9 @@ The Gold Tracker provides comprehensive expense tracking alongside income tracki
 4. **Disenchanting** - Loss from disenchanting items (gain from dust/shards is tracked as income)
 5. **Item Loss** - Other item losses not categorized
 6. **Other Expenses** - Miscellaneous gold spending
+7. **Trades** - Gold and items you give away in a trade window
+
+Gold and items you receive in a trade window are counted as **Trade** income. The minimap tooltip shows a `Trades: +received / -given` line once you've traded that day, and `/pkm ledger` lists it under the income and expense breakdowns.
 
 ### How Tracking Works
 
