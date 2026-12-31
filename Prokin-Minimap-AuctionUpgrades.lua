@@ -26,6 +26,10 @@ local SHOW_WAIT = 3
 local LOAD_TIMEOUT = 30
 -- Milliseconds of item work per frame, so a large scan does not freeze the game
 local FRAME_BUDGET = 10
+-- Random-stat listing lookups started per LOOKUP_WINDOW seconds. Each is a request on the same
+-- connection as buying, so they are paced and only made while the Prokin tab is open.
+local MAX_LOOKUPS = 40
+local LOOKUP_WINDOW = 1
 local MAX_LEVEL = 60
 
 local SOURCE_PAWN = 'pawn'
@@ -178,7 +182,12 @@ local scan = {
 	listings = {},
 	-- Random-suffix listings that could not be scored in the last analysis
 	unscored = 0,
+	-- Random-suffix listings whose details were asked of the Auction House: entry -> time asked
+	lookups = {},
 }
+-- Lookups the current analysis pass may still start, and listings held back for want of one
+local lookupSlots = 0
+local lookupsHeld = 0
 local results = {}
 -- Active scoring setup, built from the saved options by ResolveScorer
 local scorer
@@ -730,6 +739,34 @@ local function CanWork()
 	return frame ~= nil and frame:IsShown() and true or false
 end
 
+-- Asking the Auction House about listings competes with the player's own searches and purchases,
+-- so it is done only while the Prokin tab is open and the Auction House is ready for requests
+local function CanAskAuctionHouse()
+	if not (panel and panel:IsShown() and CanWork()) then
+		return false
+	end
+	if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+		return false
+	end
+	return true
+end
+
+-- Lookups free for this pass: only ones started in the last LOOKUP_WINDOW seconds count
+local function CountLookupSlots(now)
+	if not CanAskAuctionHouse() then
+		return 0
+	end
+	local recent = 0
+	for entry, askedAt in pairs(scan.lookups) do
+		if entry.info or entry.skip or now - askedAt > LOAD_TIMEOUT then
+			scan.lookups[entry] = nil
+		elseif now - askedAt < LOOKUP_WINDOW then
+			recent = recent + 1
+		end
+	end
+	return math.max(MAX_LOOKUPS - recent, 0)
+end
+
 -- Asks the server for the item, once per scan
 local function RequestItem(itemID)
 	scan.pending[itemID] = true
@@ -910,6 +947,20 @@ local function PrepareSuffix(entry, now)
 		return 'loading'
 	end
 
+	-- Reading the listing's link can ask the Auction House: hold it back while that is not allowed
+	if scan.lookups[entry] then
+		if lookupSlots < 0 then
+			lookupsHeld = lookupsHeld + 1
+			return 'held'
+		end
+	elseif lookupSlots <= 0 then
+		lookupsHeld = lookupsHeld + 1
+		return 'held'
+	else
+		lookupSlots = lookupSlots - 1
+		scan.lookups[entry] = now
+	end
+
 	local link, unknown = GetListingLink(entry)
 	local name, fullLink, requiredLevel
 	if link then
@@ -1000,6 +1051,9 @@ local function Analyze()
 
 	local now = GetTime()
 	local statFilters = GetStatFilters()
+	-- -1: not even retries of earlier lookups may ask the Auction House this pass
+	lookupSlots = CanAskAuctionHouse() and CountLookupSlots(now) or -1
+	lookupsHeld = 0
 	local budgetEnd = debugprofilestop and (debugprofilestop() + FRAME_BUDGET)
 	local deferred = 0
 	for _, entry in pairs(scan.items) do
@@ -1011,7 +1065,7 @@ local function Analyze()
 		else
 			state = ScoreEntry(entry, statFilters, now)
 		end
-		if state == 'deferred' then
+		if state == 'deferred' or state == 'held' then
 			-- Not counted yet
 		elseif state == 'loading' then
 			pending = pending + 1
@@ -1040,6 +1094,28 @@ local function Analyze()
 	end
 
 	scan.deferred = deferred
+	if lookupsHeld > 0 then
+		-- Shown as loading; picked up when lookups settle or the Prokin tab is open again
+		pending = pending + lookupsHeld
+		if lookupSlots < 0 or not CanAskAuctionHouse() then
+			scan.needsAnalyze = true
+		elseif scan.heldQueued ~= scan.generation then
+			-- This second's lookups are used up: carry on with the rest shortly
+			scan.heldQueued = scan.generation
+			local generation = scan.generation
+			C_Timer.After(REANALYZE_DELAY, function()
+				scan.heldQueued = nil
+				if scan.active or scan.generation ~= generation then
+					return
+				end
+				if CanAskAuctionHouse() then
+					ReanalyzeNow()
+				else
+					scan.needsAnalyze = true
+				end
+			end)
+		end
+	end
 	if deferred > 0 and scan.continueQueued ~= scan.generation then
 		scan.continueQueued = scan.generation
 		local generation = scan.generation
@@ -1202,6 +1278,22 @@ end
 
 local SendQuery
 
+-- Asks for the next page only when the Auction House is ready for another request, so the
+-- scan never queues requests ahead of the player's own searches and purchases
+local function RequestMorePages(generation)
+	if not scan.active or scan.generation ~= generation then
+		return
+	end
+	if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+		C_Timer.After(0.25, function()
+			RequestMorePages(generation)
+		end)
+		return
+	end
+	scan.lastEventAt = GetTime()
+	C_AuctionHouse.RequestMoreBrowseResults()
+end
+
 local function ContinueScan()
 	scan.lastEventAt = GetTime()
 	SetStatus(string.format('Scanning... %d items', scan.resultCount))
@@ -1209,7 +1301,7 @@ local function ContinueScan()
 	if scan.stopRequested then
 		FinishScan(true)
 	elseif not C_AuctionHouse.HasFullBrowseResults() then
-		C_AuctionHouse.RequestMoreBrowseResults()
+		RequestMorePages(scan.generation)
 	elseif scan.queryIndex < #QUERY_CLASSES then
 		-- Armor done, now weapons
 		scan.queryIndex = scan.queryIndex + 1
@@ -1316,6 +1408,7 @@ function upgrades:StartScan()
 	wipe(scan.failed)
 	wipe(scan.answers)
 	wipe(scan.listings)
+	wipe(scan.lookups)
 	scan.unscored = 0
 	scan.deferred = 0
 	scan.needsRescan = nil

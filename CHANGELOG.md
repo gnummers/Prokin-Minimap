@@ -1,3 +1,7 @@
+## v1.0.91
+- Auction House upgrade scan: fixed purchases timing out after a scan until the Auction House was closed and reopened. The scanner now only asks the Auction House about random-stat listings while the Prokin tab is open, so nothing competes with your purchase on the Buy tab.
+- Random-stat listing lookups are paced (at most 40 a second, and none while the Auction House is busy with another request), and the scan waits until the Auction House is ready before asking for its next page of results.
+
 ## v1.0.90
 - Gold tracking now counts trade windows in both directions: gold and items you receive are recorded as Trade income, and gold and items you give are recorded as Trade expense (items valued at TSM market or vendor price).
 - Traded items are no longer counted a second time as loot or used crafting materials, and cancelled or failed trades add nothing.
